@@ -54,7 +54,7 @@ class Network:
 
     def __init__(self, name="ncs1"):
         self.name = name
-        self.layers, self.edges, self.blob = [], [], bytearray()
+        self.layers, self.edges, self.blob, self.names = [], [], bytearray(), []  # noms des couches, par identifiant
         self.inputs, self.outputs = [], []  # [{"name", "shape", "precision"}]
         self._names = set()
 
@@ -86,10 +86,11 @@ class Network:
                                 data={"offset": offset, "size": array.nbytes})
         return identifier, 1
 
-    def layer(self, kind, name, inputs, outputs, data=None):
+    def layer(self, kind, name, inputs, outputs, data=None, version=OPSET):
         """Ajoute une couche et renvoie son identifiant.
 
         inputs : liste de (couche, port) ; outputs : liste de (port, forme, precision[, nom]).
+        version : ensemble d'operations de la couche (opset1 ou opset2, les deux seuls lus ici).
         """
         identifier = len(self.layers)
         # Les ports d'entree sont numeros de 0 a n ; un arc porte l'identifiant du port de sortie
@@ -98,18 +99,27 @@ class Network:
         xml_outputs = "".join(_port(output[0], output[1], output[2], output[3] if len(output) > 3 else None)
                               for output in outputs)
         attributes = "<data%s/>" % "".join(' %s="%s"' % item for item in sorted(data.items())) if data else ""
+        label = self.unique(name)
         self.layers.append('<layer id="%d" name="%s" type="%s" version="%s">%s<input>%s</input><output>%s</output></layer>'
-                           % (identifier, self.unique(name), kind, OPSET, attributes, xml_inputs, xml_outputs))
+                           % (identifier, label, kind, version, attributes, xml_inputs, xml_outputs))
+        self.names.append(label)
         self.edges.extend((source, port, identifier, index) for index, (source, port) in enumerate(inputs))
         return identifier
 
     def result(self, source, shape, name, precision="FP16"):
-        """Sortie du reseau, alimentee par le couple (couche, port) `source`."""
+        """Sortie du reseau, alimentee par le couple (couche, port) `source`.
+
+        Le moteur nomme cette sortie d'apres la couche qui l'alimente (son nom, nettoye des
+        caracteres qu'il n'admet pas), jamais d'apres le tenseur : la sortie retient ce nom
+        d'engine dans « engine ».
+        """
         shape = [int(d) for d in shape]
-        self.outputs.append({"name": name, "shape": shape, "precision": precision})
+        self.outputs.append({"name": name, "shape": shape, "precision": precision, "engine": self.names[source[0]]})
         identifier = len(self.layers)
+        label = self.unique(name + "/result")
         self.layers.append('<layer id="%d" name="%s" type="Result" version="%s"><input>%s</input></layer>' % (
-            identifier, self.unique(name + "/result"), OPSET, _port(0, shape, precision)))
+            identifier, label, OPSET, _port(0, shape, precision)))
+        self.names.append(label)
         self.edges.append((source[0], source[1], identifier, 0))
         return identifier
 

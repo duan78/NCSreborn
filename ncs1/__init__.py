@@ -31,14 +31,18 @@ __all__ = ["Engine", "EngineClosed", "EngineError", "Model", "device", "xlink", 
            "__version__"]
 
 
-def convert(model, directory=None):
+def convert(model, directory=None, input_shapes=None):
     """Traduit un modele ONNX (chemin, octets ou ModelProto) en reseau IR pour la cle.
 
     Ecrit net.xml et net.bin dans le dossier (par defaut : nom du modele) et renvoie
     la description du reseau obtenu. Demande le paquet onnx.
+
+    input_shapes fixe la forme des entrees a axes dynamiques : {nom : forme}, ou la forme de
+    la seule entree. Ce que la cle refuse en fin de reseau (recherche de maxima, suppression de
+    doublons...) est ecrit a part, pour l'ordinateur (voir ncs1.onnx_to_ir).
     """
     from .onnx_to_ir import Converter, load
-    return Converter(load(model), directory).run()
+    return Converter(load(model), directory, input_shapes=input_shapes).run()
 
 
 def inspect(model):

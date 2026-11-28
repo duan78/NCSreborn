@@ -12,8 +12,10 @@ dependencies = ["numpy"]
 keywords = ["intel", "movidius", "myriad", "neural-compute-stick", "ncs", "openvino", "onnx", "edge-ai"]
 
 [project.optional-dependencies]
-# traduction des modeles ONNX, et comparaison avec onnxruntime
+# traduction des modeles ONNX, comparaison avec onnxruntime, et post-traitement sur l'ordinateur
 convert = ["onnx", "onnxruntime"]
+# demonstrations detect et faces : lecture de la camera et dessin
+demo = ["opencv-python"]
 
 [project.scripts]
 ncs1 = "ncs1.cli:main"

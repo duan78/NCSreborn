@@ -114,6 +114,11 @@ def op_devices(core, models, params, tensors):
             entry["build"] = core.get_versions(device)[device].build_number
         except Exception:  # noqa: BLE001
             pass
+        try:  # les reglages acceptes par le greffon, et leur valeur en cours
+            entry["config"] = dict((str(key), plain(core.get_config(device, key)))
+                                   for key in core.get_metric(device, "SUPPORTED_CONFIG_KEYS"))
+        except Exception:  # noqa: BLE001
+            pass
         info[device] = entry
     return {"devices": found, "info": info}, {}
 

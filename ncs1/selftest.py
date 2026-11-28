@@ -25,8 +25,9 @@ from .onnx_to_ir import Unsupported, convert as convert_model
 OPSET = 15  # HardSwish (14), Resize par tailles (13), Split sans attribut num_outputs (18)
 OPSET_ANTIALIAS = 18  # attribut antialias de Resize
 APPROXIMATE = set()  # repères des cas d'écart attendu, signalé à la conversion (aucun aujourd'hui)
-REFUSED = {"lrn", "resize_antialias"}  # opérations déclarées non prises en charge
+REFUSED = {"lrn", "resize_antialias", "erf_middle"}  # opérations déclarées non prises en charge
 CASES = []
+OUTPUT_TYPES = {"classe": TensorProto.INT64, "rangs": TensorProto.INT64}  # sorties entieres des cas de post-traitement
 
 
 def case(name, opset=OPSET):
@@ -314,6 +315,26 @@ def _():
         [tensor("roi", np.array([0, 0, 0, 0, 1, 1, 1, 1], np.float32)), tensor("sizes", np.array([1, 3, 4, 4], np.int64))], {"x": image()}
 
 
+@case("host_argmax")
+def _():
+    return [node("Conv", ["x", "w", "b"], ["c"], kernel_shape=[3, 3], pads=[1, 1, 1, 1]), node("Relu", ["c"], ["r"]),
+            node("GlobalAveragePool", ["r"], ["p"]), node("Flatten", ["p"], ["f"], axis=1), node("Gemm", ["f", "w2"], ["s"]),
+            node("ArgMax", ["s"], ["classe"], axis=1)],         [tensor("w", image((8, 3, 3, 3))), tensor("b", image((8,))), tensor("w2", image((8, 5)))], {"x": image()}
+
+
+@case("host_two_outputs")
+def _():
+    return [node("Conv", ["x", "w", "b"], ["c"], kernel_shape=[3, 3], pads=[1, 1, 1, 1]), node("Relu", ["c"], ["r"]),
+            node("GlobalAveragePool", ["r"], ["p"]), node("Flatten", ["p"], ["f"], axis=1), node("Gemm", ["f", "w2"], ["s"]),
+            node("TopK", ["s", "k"], ["valeurs", "rangs"], axis=1)],         [tensor("w", image((8, 3, 3, 3))), tensor("b", image((8,))), tensor("w2", image((8, 5))), tensor("k", np.array([2], np.int64))],         {"x": image()}
+
+
+@case("erf_middle")
+def _():
+    return [node("Conv", ["x", "w", "b"], ["c"], kernel_shape=[3, 3], pads=[1, 1, 1, 1]), node("Erf", ["c"], ["e"]),
+            node("Conv", ["e", "w3", "b"], ["y"])],         [tensor("w", image((8, 3, 3, 3))), tensor("b", image((8,))), tensor("w3", image((8, 8, 1, 1)))], {"x": image()}
+
+
 @case("reduce_mean")
 def _():
     return [node("ReduceMean", ["x"], ["y"], axes=[2, 3], keepdims=0)], [], {"x": image()}
@@ -374,7 +395,7 @@ def build(name, builder):
     nodes, initializers, feeds = builder()
     inputs = [helper.make_tensor_value_info(key, TensorProto.FLOAT, list(value.shape)) for key, value in feeds.items()]
     consumed = set(name_ for node_ in nodes for name_ in node_.input)
-    outputs = [helper.make_tensor_value_info(out, TensorProto.FLOAT, None)
+    outputs = [helper.make_tensor_value_info(out, OUTPUT_TYPES.get(out, TensorProto.FLOAT), None)
                for node_ in nodes for out in node_.output if out and out not in consumed]
     graph = helper.make_graph(nodes, name, inputs, outputs, initializer=initializers)
     model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", builder.opset)], producer_name="ncs1-selftest")

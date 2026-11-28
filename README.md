@@ -4,10 +4,13 @@
 (Myriad 2) back to life from Windows, with no driver to install and no administrator
 rights. It runs the last engine that supports the stick (OpenVINO 2020.3.2, from Intel's
 official Linux Docker image), reaches the USB key through a small relay, converts current
-ONNX models for that engine, and checks the result against onnxruntime. Verified on real
-hardware on 28 November 2026: a 56-case self-test, 12 torchvision ImageNet models and one
-segmentation model give the same results as onnxruntime (29 images/s for MobileNet v3
-small, 4.4 for ResNet-50). Requirements: Windows 10 or 11, Docker Desktop, Python 3.10 or
+ONNX models for that engine, and checks the result against onnxruntime. What the key cannot
+run (non-maximum suppression, top-k…) is executed on the PC by onnxruntime, so detection
+models work as they are. Verified on real hardware on 28 November 2026: a 59-case
+self-test, 12 torchvision ImageNet models, one segmentation model, a face detector and
+YOLOv8n give the same results as onnxruntime. Speed on the key: face detection 20 images/s
+(YuNet), object detection 10 images/s (YOLOv8n, 224×224), classification 29 images/s
+(MobileNet v3 small). Requirements: Windows 10 or 11, Docker Desktop, Python 3.10 or
 later with numpy. The full documentation below is in French.
 
 ```
@@ -17,6 +20,7 @@ py -3.12 -m pip install -e ".[convert]"
 py -3.12 -m ncs1 build       # once: builds the engine image (about 1.5 GB to download)
 py -3.12 -m ncs1 status      # the key must show "en etat bootloader"
 py -3.12 -m ncs1 selftest
+py -3.12 -m ncs1 faces photo.jpg       # face detection, on the key
 ```
 
 ---
@@ -60,7 +64,9 @@ tout ce qui subsiste officiellement.
 
 Les protocoles détaillés (USB, XLink, relais, échange avec le moteur) sont décrits dans
 [`docs/protocoles.md`](docs/protocoles.md) ; les comportements du moteur de 2020.3 et leurs
-parades, dans [`docs/moteur-2020.3.md`](docs/moteur-2020.3.md).
+parades, dans [`docs/moteur-2020.3.md`](docs/moteur-2020.3.md) ; les modèles utiles (visages,
+objets), ce qu'ils coûtent sur la clé et comment s'en servir, dans
+[`docs/modeles.md`](docs/modeles.md).
 
 ## Ce qui a été vérifié sur la clé
 
@@ -69,34 +75,45 @@ Tout ce qui suit a été exécuté sur la clé, par ce paquet, le 28 novembre 20
 | Vérification | Résultat |
 |---|---|
 | démarrage de la clé par le moteur (firmware envoyé à travers relais et passerelle) | oui, à chaque session ; premier réseau chargé en 1,5 à 2 s |
-| `ncs1 selftest` : 56 petits modèles, onnxruntime contre la clé | 54 exacts (écart au plus 0,12 % du maximum), 2 refus attendus, 0 échec |
+| `ncs1 selftest` : 59 petits modèles, onnxruntime contre la clé | 56 exacts (écart au plus 0,12 % du maximum), 3 refus attendus, 0 échec |
 | 12 réseaux ImageNet de torchvision, sur une photo et sur un bruit | même classe n°1 que onnxruntime à chaque fois, cosinus des logits ≥ 0,9998 |
 | segmentation LR-ASPP MobileNet v3 (320×320) | même étiquette qu'onnxruntime sur 98,8 % des pixels |
+| détection de visages YuNet, de 320×256 à 640×640 | visages identiques à onnxruntime ; décodage identique à `FaceDetectorYN` d'OpenCV |
+| détection d'objets YOLOv8n (80 classes), suppression de doublons sur l'ordinateur | mêmes cadres et mêmes notes qu'onnxruntime, en 224 et en 320 |
 | 40 chargements et déchargements dans une même session | aucun effet secondaire |
 | deux modèles chargés ensemble | tous deux exacts, y compris après déchargement de l'un |
-| commandes `status`, `check`, `bench`, `run`, `classify`, en sessions successives | toutes conformes ; la clé revient au bootloader après chaque session |
+| commandes `status`, `check`, `bench`, `run`, `classify`, `detect`, `faces`, en sessions successives | toutes conformes ; la clé revient au bootloader après chaque session |
 
 Débits mesurés sur la clé (inférence seule, côté moteur ; l'aller-retour depuis Windows
 ajoute environ 1 ms) :
 
-| Réseau (224×224, sauf mention) | Latence | Images par seconde |
+| Réseau | Latence | Images par seconde |
 |---|---|---|
-| MobileNet v3 small | 34 ms | 29 |
-| ShuffleNet v2 ×0,5 | 34 ms | 29 |
-| MNASNet 0,5 | 35 ms | 28 |
-| SqueezeNet 1,1 | 40 ms | 25 |
-| MobileNet v2 | 54 ms | 18,5 |
-| ShuffleNet v2 ×1,0 | 66 ms | 15 |
-| EfficientNet-B0 | 86 ms | 11,6 |
-| ResNet-18 | 106 ms | 9,4 |
-| GoogLeNet | 128 ms | 7,8 |
-| DenseNet-121 | 210 ms | 4,8 |
-| ResNet-50 | 225 ms | 4,4 |
+| YuNet, visages (320×320) | 47 ms | 21 |
+| MobileNet v3 small (224×224) | 34 ms | 29 |
+| ShuffleNet v2 ×0,5 (224×224) | 34 ms | 29 |
+| MNASNet 0,5 (224×224) | 35 ms | 28 |
+| SqueezeNet 1,1 (224×224) | 40 ms | 25 |
+| MobileNet v2 (224×224) | 54 ms | 18,5 |
+| ShuffleNet v2 ×1,0 (224×224) | 66 ms | 15 |
+| EfficientNet-B0 (224×224) | 86 ms | 11,6 |
+| YOLOv8n, 80 classes (224×224) | 89 ms | 11,2 |
+| ResNet-18 (224×224) | 106 ms | 9,4 |
+| GoogLeNet (224×224) | 128 ms | 7,8 |
+| YOLOv8n (320×320) | 135 ms | 7,4 |
+| YuNet, visages (640×640) | 138 ms | 7,2 |
+| DenseNet-121 (224×224) | 210 ms | 4,8 |
+| ResNet-50 (224×224) | 225 ms | 4,4 |
 | Inception v3 (299×299) | 324 ms | 3,1 |
 | LR-ASPP MobileNet v3, segmentation (320×320) | 1454 ms | 0,7 |
 
+Bout à bout, capture, décodage sur l'ordinateur et dessin compris : 20,5 images/s pour
+`ncs1 faces` (YuNet en 320×256) et 10,2 pour `ncs1 detect` (YOLOv8n en 224), mesuré sur un
+fichier vidéo.
+
 Non vérifié : les réseaux plus lourds que ResNet-50, les exécutions de plusieurs heures,
-d'autres ports ou concentrateurs USB, et une autre machine que celle-ci.
+d'autres ports ou concentrateurs USB, une autre machine que celle-ci, et le mode `--show`
+(fenêtre) des commandes `detect` et `faces`.
 
 ## Prérequis
 
@@ -139,6 +156,8 @@ manque).
 | `ncs1 bench CIBLE` | latence et débit (`--runs`, `--warmup`, `--pipeline`) |
 | `ncs1 run CIBLE --input x.npy` | une inférence, sorties en `.npy` |
 | `ncs1 classify photo.jpg --model M.onnx` | démo : classe une photo (modèle ImageNet) |
+| `ncs1 faces [IMAGE...]` | démo : visages et points (YuNet), sur des images, la caméra ou un flux |
+| `ncs1 detect [IMAGE...]` | démo : objets (YOLOv8n, 80 classes), sur des images, la caméra ou un flux |
 | `ncs1 selftest` | batterie d'opérations, onnxruntime contre le moteur |
 | `ncs1 reset` | ramène la clé au bootloader |
 | `ncs1 build` | construit l'image Docker du moteur |
@@ -150,9 +169,18 @@ pratique pour vérifier un modèle. `CIBLE` est un modèle `.onnx` ou un dossier
 La clé n'accepte qu'une requête d'inférence à la fois : `--pipeline` (et `requests` en Python)
 plus grand que 1 est accepté, sans gain.
 
+Un modèle à axes dynamiques se convertit en fixant la forme de son entrée :
+`ncs1 convert M.onnx --input-shape 1x3x320x256` (`nom=1x3x320x256`, à répéter, s'il y en a
+plusieurs).
+
 Sans `--model`, `classify` exporte une fois MobileNet v3 small de torchvision vers
 `~/.ncs1/models` (demande `torch` et `torchvision`) ; tout modèle ONNX de classification
-ImageNet à 224×224 convient aussi.
+ImageNet à 224×224 convient aussi. Sans `--model`, `faces` télécharge une fois YuNet (232 Ko,
+licence MIT), et `detect` exporte une fois YOLOv8n (demande le paquet `ultralytics` ; ses
+poids sont sous licence AGPL-3.0). `detect` et `faces` travaillent sans fenêtre : sur les
+images données, ou sur un flux (`--source` : numéro de caméra ou fichier vidéo), avec
+`--save` pour écrire la vidéo annotée et `--show` pour l'afficher. Voir
+[`docs/modeles.md`](docs/modeles.md).
 
 Exemple complet :
 
@@ -160,6 +188,8 @@ Exemple complet :
 ncs1 check resnet18.onnx
 ncs1 bench resnet18.onnx --runs 100
 ncs1 classify chien.jpg --model mobilenet_v3_small.onnx
+ncs1 faces portrait.jpg
+ncs1 detect rue.jpg --size 320
 ```
 
 ## En Python
@@ -180,11 +210,16 @@ with Engine() as engine:                         # la clé branchée, Docker lan
 
 Le modèle n'est chargé qu'une fois : chaque inférence ne paie que le calcul et le transfert.
 Plusieurs modèles peuvent tenir chargés ensemble dans la limite de la mémoire de la clé.
+`convert(m, input_shapes={"images": (1, 3, 320, 320)})` fixe la forme d'une entrée à axes
+dynamiques. Quand un modèle ne tient pas entier sur la clé, `infer()` exécute ce qui manque
+sur l'ordinateur, avec onnxruntime, et rend les sorties du modèle entier : `ms` ne mesure
+alors que la clé.
 
 ## Modèles pris en charge
 
-Tout modèle **ONNX à formes fixes** (opset 10 ou plus) construit avec les opérations
-suivantes — de loin les plus courantes dans les réseaux de classification et de détection :
+Tout modèle **ONNX** (opset 10 ou plus) à formes fixes — ou dont on fixe la forme — construit
+avec les opérations suivantes, de loin les plus courantes dans les réseaux de classification,
+de détection et de pose :
 
 - **Convolution** (y compris par groupes et par profondeur, dilatée), **MaxPool**,
   **AveragePool**, regroupements globaux ;
@@ -202,30 +237,50 @@ Tout ce qui ne dépend que de constantes ou de formes — calculs de `Shape`, `G
 PyTorch ou TensorFlow ont des dizaines de ces nœuds, qui disparaissent. Une conversion
 typique prend moins d'une seconde.
 
-Deux détails du moteur de 2020.3 sont corrigés à la conversion, sans rien demander :
-son redimensionnement place ses échantillons sur sa propre grille (et arrondit le plus proche
-voisin à sa façon), donc la traduction substitue deux produits matriciels exacts dès que les
-deux repères diffèrent ; et son greffon Myriad se trompe sur les moyennes dont le bourrage
-compte dans la division, donc la traduction exclut le bourrage puis corrige le résultat.
+**Le post-traitement passe sur l'ordinateur.** Les opérations que la clé refuse —
+`NonMaxSuppression`, `TopK`, `ArgMax`, `Where`… — et tout ce qui en dépend sont écrites à part
+(`host.onnx`) et exécutées sur l'ordinateur par onnxruntime, la clé renvoyant les tenseurs
+intermédiaires. C'est ce qui rend un YOLO utilisable tel quel. La coupure n'est acceptée que
+si cette part est légère (au plus 2 % des multiplications) : une opération refusée au cœur
+d'un réseau le fait refuser en entier.
 
-`ncs1 inspect` dit immédiatement ce qu'un modèle contient et ce qui sera refusé.
+Trois détails du moteur de 2020.3 et de son greffon Myriad sont corrigés à la conversion, sans
+rien demander : son redimensionnement place ses échantillons sur sa propre grille (et arrondit
+le plus proche voisin à sa façon), donc la traduction substitue deux produits matriciels
+exacts partout où la couche du moteur ne convient pas (elle convient pour un agrandissement
+entier au plus proche voisin) ; son greffon se trompe sur les moyennes dont le bourrage compte
+dans la division, donc la traduction exclut le bourrage puis corrige le résultat ; et une
+convolution 1×1 à très peu de canaux de sortie n'écrit qu'une partie de son résultat sur la
+clé, donc la traduction la remplace par un produit matriciel — cinq fois plus rapide, au
+passage.
+
+`ncs1 inspect` dit immédiatement ce qu'un modèle contient et ce que la clé refusera.
 
 ### Limites, honnêtement
 
 - **La clé calcule en FP16.** Les poids sont convertis en demi-précision : comptez jusqu'à
   1 % d'écart sur les sorties d'un réseau profond, sans changement de classe en pratique.
-- **Non prises en charge** : la normalisation de réponse locale (`LRN`, rare aujourd'hui :
-  AlexNet, GoogLeNet d'origine) ; le `Resize` linéaire anticrénelé en rétrécissement (PyTorch
-  et onnxruntime n'en donnent pas la même valeur, la conversion refuse plutôt que de choisir) ;
-  tout ce qui est propre aux transformeurs et aux grands modèles (attention, `Where`, `TopK`,
-  `NonMaxSuppression`, formes dynamiques) ; les déconvolutions. La clé, avec ses ~100 GFLOPS
-  et sa mémoire, n'en aurait de toute façon pas l'usage.
+- **Elle est lente, et pas là où on croit.** Chaque étage coûte environ 0,12 ms quel que soit
+  son travail, et une convolution « depthwise » coûte autant qu'une convolution dense quatre
+  fois plus grosse : un réseau est limité par son nombre de couches au moins autant que par
+  ses calculs. Peu de couches, denses, et une résolution modérée (voir
+  [`docs/modeles.md`](docs/modeles.md)).
+- **Non prises en charge** : ce qui est refusé au cœur d'un réseau — l'attention et les
+  transformeurs, les déconvolutions, les formes qui restent dynamiques ; la normalisation de
+  réponse locale (`LRN`, rare aujourd'hui : AlexNet, GoogLeNet d'origine), que la clé calcule
+  faux ; le `Resize` linéaire anticrénelé en rétrécissement (PyTorch et onnxruntime n'en
+  donnent pas la même valeur, la conversion refuse plutôt que de choisir).
 - **Une requête d'inférence à la fois**, et un seul processeur sur la clé : le débit est
   l'inverse de la latence.
 - **Pas de durée par couche** : ce moteur ne la fournit ni sur la clé ni sur son processeur.
   `ncs1 bench` donne les durées globales.
 - **La mémoire de la clé limite la taille des réseaux.** ResNet-50 (25 millions de
   paramètres) y tient ; rien de plus gros n'a été essayé.
+- **Un processeur de PC récent la bat largement.** Sur la machine qui a servi à ces essais,
+  onnxruntime exécute YuNet en 6 à 8 ms, contre 47 ms sur la clé. L'intérêt de la clé est
+  ailleurs : un coprocesseur USB (10 W au plus, d'après son descripteur) qui calcule à part,
+  sans solliciter le processeur, pour de la présence ou de la détection en continu — et le
+  plaisir de faire revivre du matériel.
 
 ## Dépannage
 
@@ -249,7 +304,8 @@ compte dans la division, donc la traduction exclut le bourrage puis corrige le r
 - **Le moteur d'inférence** : il vient de l'image Docker officielle
   `openvino/ubuntu18_runtime:2020.3.2`, téléchargée par `ncs1 build`.
 - **Des modèles** : les réseaux d'essai (torchvision) ne sont pas distribués avec ce dépôt ;
-  `ncs1 classify` exporte le sien à la demande.
+  `ncs1 classify` exporte le sien à la demande, `ncs1 faces` télécharge YuNet (licence MIT)
+  et `ncs1 detect` exporte YOLOv8n (poids sous licence AGPL-3.0).
 
 ## Organisation du dépôt
 
@@ -261,15 +317,19 @@ compte dans la division, donc la traduction exclut le bourrage puis corrige le r
 | `ncs1/xlink.py` | dialogue direct avec le firmware (sonde, redémarrage) |
 | `ncs1/device.py` | état de la clé, démarrage du firmware, contrôle du firmware |
 | `ncs1/rpc.py` | échange de messages et de tenseurs (utilisé des deux côtés) |
-| `ncs1/client.py` | `Engine` et `Model` : relais, conteneur, inférences, mesures |
+| `ncs1/client.py` | `Engine` et `Model` : relais, conteneur, inférences, mesures, post-traitement |
 | `ncs1/ir.py` | écriture du format IR v10 du moteur |
 | `ncs1/onnx_fold.py` | évaluation des calculs constants d'un modèle ONNX |
-| `ncs1/onnx_to_ir.py` | la traduction proprement dite |
+| `ncs1/onnx_to_ir.py` | la traduction proprement dite, et la coupure vers l'ordinateur |
+| `ncs1/vision.py` | décodages et dessin sur l'ordinateur : suppression de doublons, YuNet, YOLO |
+| `ncs1/apps.py` | les démonstrations `detect` et `faces`, sur images ou en flux |
 | `ncs1/selftest.py` | batterie d'opérations, onnxruntime contre le moteur |
 | `ncs1/cli.py`, `ncs1/__main__.py` | la ligne de commande |
 | `ncs1/docker/` | image du moteur : `Dockerfile`, passerelle `libusb_relay.c`, serveur `ncs_server.py` |
 | `ncs1/firmware/usb-ma2450.mvcmd` | le firmware Myriad 2 de la clé (1,8 Mo), binaire d'Intel pris dans l'image officielle 2020.3.2 |
 | `ncs1/data/imagenet_classes.txt` | noms des classes ImageNet, pour la démonstration |
+| `ncs1/data/coco_classes.txt` | noms des 80 classes de `detect` |
+| `docs/modeles.md` | les modèles utiles, ce qu'ils coûtent sur la clé, comment s'en servir |
 | `docs/protocoles.md` | USB, XLink, relais, échange avec le moteur |
 | `docs/moteur-2020.3.md` | comportements du moteur, parades, méthode de vérification |
 

@@ -49,6 +49,9 @@ des blocs de données dans la couche. `ncs1/ir.py` respecte ces règles :
 | Le périphérique CPU n'accepte pas les entrées FP16 ; la clé, elle, travaille en FP16. | Les entrées et sorties sont FP16 sur la clé, FP32 ailleurs. |
 | Les entrées et sorties standard de `docker run` perdent des données par intermittence. | Échange par un port TCP publié sur `127.0.0.1` ; le serveur écoute avant d'initialiser le moteur. |
 | PyTorch et onnxruntime ne donnent pas la même valeur au `Resize` linéaire anticrénelé en rétrécissement. | Refus explicite, plutôt que de choisir un camp. |
+| Une convolution 1×1 à très peu de canaux de sortie (les têtes de détection : 1, 4, 10 sorties) prend un chemin lent, et peut n'écrire qu'une partie de sa sortie : des NaN apparaissent, et le matériel en reste abîmé. | `onnx_to_ir.py` la remplace par un produit matriciel (aplatir, multiplier, remettre en forme) dès 16 sorties ou moins : même calcul, exact partout, et cinq fois plus vite sur YuNet. |
+| La couche `Interpolate`, en plus proche voisin, ne retient l'échantillon d'ONNX que pour un agrandissement entier, ses deux axes à la fois : elle refuse un seul axe (« should be converted to Interp »), se trompe si un axe garde sa taille, et suit sa propre règle ailleurs. | Couche native dans ce seul cas ; ailleurs deux produits matriciels exacts (45 tailles vérifiées, sur la clé et sur le processeur). |
+| Le moteur nomme une sortie d'après sa couche, nettoyée des caractères qu'il n'admet pas, jamais d'après son tenseur. | La conversion écrit la correspondance dans `model.json` ; le client renomme les sorties. |
 | Après une session qui s'est mal passée, la clé peut rester en état firmware. | Toute session `Engine` la ramène d'elle-même au bootloader (redémarrage XLink) avant de démarrer ; `ncs1 reset` le fait à la main. |
 
 Une observation faite un premier jour — « un bootloader obtenu par redémarrage XLink refuse
@@ -60,6 +63,14 @@ la passerelle sur les écritures, qui faisait croire au moteur que la clé n'acc
 `ncs1/onnx_to_ir.py` parcourt le graphe ONNX en ordre topologique et traduit nœud par nœud.
 Autour de cette boucle :
 
+- **Ce que la clé refuse part sur l'ordinateur.** Les opérations sans traduction (et tout ce
+  qui en dépend) sont d'emblée laissées à l'hôte ; une opération traduite mais refusée pour ses
+  paramètres l'est à son tour, et la conversion recommence avec un nœud de plus. La coupure
+  n'est acceptée que si la part de l'hôte pèse moins de 2 % des multiplications du modèle, et
+  qu'il reste quelque chose à calculer sur la clé : un modèle refusé au cœur de son calcul
+  reste refusé. Le reste du graphe est écrit tel quel dans `host.onnx`, avec les constantes
+  évaluées (rendues à leur forme et à leur type d'origine) et les indications de formes, sans
+  lesquelles l'inférencement d'onnxruntime s'égare.
 - **Pliage des constantes** (`ncs1/onnx_fold.py`) : tout ce qui ne dépend que de constantes ou
   de formes — `Shape`, `Gather`, `Concat`, `Cast`, `Range`, `Slice`, `Transpose`, calculs
   sur les formes… — est évalué une fois, en numpy, avec repli sur onnxruntime. Les modèles
@@ -82,10 +93,17 @@ ncs1 selftest --device MYRIAD   # la vérité : sur la clé elle-même
 ```
 
 **Les deux sont nécessaires.** Le périphérique CPU du moteur accepte et calcule juste des
-réseaux que le greffon Myriad calcule faux (la moyenne au bourrage compté en est l'exemple) :
-un autotest qui passe sur CPU ne prouve rien pour la clé. Chaque cas de l'autotest
-(`ncs1/selftest.py`) est un petit modèle ONNX d'une opération, comparé à onnxruntime ; un cas
-attendu comme refusé est compté en échec s'il est accepté.
+réseaux que le greffon Myriad calcule faux (la moyenne au bourrage compté et la convolution fine
+en sont des exemples) : un autotest qui passe sur CPU ne prouve rien pour la clé. Chaque cas de
+l'autotest (`ncs1/selftest.py`) est un petit modèle ONNX d'une opération, comparé à
+onnxruntime ; un cas attendu comme refusé est compté en échec s'il est accepté.
+
+Pour situer une erreur dans un réseau réel, le découper : ne garder que les nœuds dont dépend
+une sortie intermédiaire, convertir ce tronçon et le comparer à onnxruntime, puis reculer la
+coupure jusqu'à la première sortie fausse. C'est ainsi qu'ont été trouvées les deux lignes
+« moyenne » et « convolution fine » du tableau ci-dessus. Attention, un réseau fautif peut
+laisser la clé abîmée (« Failed to allocate graph: NC_ERROR » pour les suivants) : chaque
+essai repart d'une session `Engine` neuve.
 
 Pour aller plus loin, les réseaux de torchvision se comparent bien à onnxruntime : exporter
 en ONNX (opset 13, `dynamo=False`), puis `ncs1 check M.onnx` sur la clé.
@@ -93,6 +111,10 @@ en ONNX (opset 13, `dynamo=False`), puis `ncs1 check M.onnx` sur la clé.
 ## Limites connues
 
 - La clé calcule en FP16 : comptez jusqu'à 1 % d'écart sur les sorties d'un réseau profond.
+- Chaque étage coûte environ 0,12 ms quel que soit son travail, et une convolution
+  « depthwise » autant qu'une convolution dense quatre fois plus grosse : la clé est limitée
+  par son nombre de couches au moins autant que par ses calculs (voir
+  [`modeles.md`](modeles.md)).
 - Une requête d'inférence à la fois ; la mémoire de la clé limite la taille des réseaux
   (ResNet-50 y tient, rien de plus gros n'a été essayé).
 - Non vérifié : les exécutions de plusieurs heures, d'autres ports ou concentrateurs USB,

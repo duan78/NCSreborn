@@ -61,6 +61,43 @@ class Model:
         self.inputs = {item["name"]: item["shape"] for item in summary["inputs"]}
         self.outputs = {item["name"]: item["shape"] for item in summary["outputs"]}
         self.load_ms = summary.get("load_ms")
+        self.host, self.rename = None, {}  # post-traitement de l'ordinateur, noms de sorties du modele
+        self._started = {}
+
+    def attach(self, directory):
+        """Lit la description du modele converti (model.json, ecrit par la conversion).
+
+        Le moteur nomme les sorties d'apres leur couche : on les renomme en tenseurs du modele.
+        Quand celui-ci ne tient pas entier sur la cle, branche aussi son post-traitement
+        (host.onnx) : la cle s'arrete la ou elle refuse, l'ordinateur finit avec onnxruntime,
+        et infer() rend les sorties du modele entier.
+        """
+        import json
+        path = os.path.join(directory, "model.json")
+        if not os.path.isfile(path):
+            return
+        with open(path, encoding="utf-8") as handle:
+            description = json.load(handle)
+        self.rename = dict(description.get("engine") or {})
+        self.outputs = dict((name, shape) for name, shape in description["outputs"])
+        if description.get("host"):
+            import onnxruntime
+            options = onnxruntime.SessionOptions()
+            options.log_severity_level = 3  # les avis d'onnxruntime ne nous regardent pas
+            session = onnxruntime.InferenceSession(os.path.join(directory, "host.onnx"), sess_options=options,
+                                                   providers=["CPUExecutionProvider"])
+            self.host = (session, description["host"])
+
+    def _finish(self, outputs, inputs):
+        """Sorties du modele : celles de la cle, renommees, puis passees dans le post-traitement."""
+        outputs = dict((self.rename.get(name, name), value) for name, value in outputs.items())
+        if self.host is None:
+            return outputs
+        session, names = self.host
+        feed = dict((name, np.asarray(outputs[name], np.float32) if name in outputs else np.asarray(inputs[name]))
+                    for name in names)
+        outputs.update(zip([item.name for item in session.get_outputs()], session.run(None, feed)))
+        return dict((name, outputs[name]) for name in self.outputs if name in outputs)
 
     def _feed(self, inputs):
         missing = [name for name in self.inputs if name not in inputs]
@@ -70,18 +107,19 @@ class Model:
 
     def start(self, inputs, request=0):
         """Lance une inference sans attendre son resultat ; renvoie le numero de requete."""
+        self._started[request] = inputs
         self._engine.call("infer", tensors=self._feed(inputs), key=self.key, request=request, wait=False)
         return request
 
     def wait(self, request=0):
         """Attend la fin d'une requete lancee par start ; renvoie (sorties, duree en ms)."""
         payload, outputs = self._engine.call("wait", key=self.key, request=request)
-        return outputs, payload["ms"]
+        return self._finish(outputs, self._started.pop(request, {})), payload["ms"]
 
     def infer(self, inputs):
-        """Inference bloquante ; renvoie (sorties, duree en ms)."""
+        """Inference bloquante ; renvoie (sorties, duree en ms sur le peripherique)."""
         payload, outputs = self._engine.call("infer", tensors=self._feed(inputs), key=self.key)
-        return outputs, payload["ms"]
+        return self._finish(outputs, inputs), payload["ms"]
 
     __call__ = infer
 
@@ -238,4 +276,6 @@ class Engine:
                 raise EngineError("%s\nDebrancher et rebrancher la cle, puis relancer." % error)
             raise
         self.loaded.add(key)
-        return Model(self, payload)
+        model = Model(self, payload)
+        model.attach(directory)
+        return model

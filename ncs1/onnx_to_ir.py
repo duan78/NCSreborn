@@ -6,6 +6,11 @@
 Sont prises en charge les operations que la cle sait executer (voir SUPPORTED). Tout ce qui
 ne depend que de constantes ou de formes est evalue a la conversion (onnx_fold) ; une
 normalisation qui suit une convolution est fondue dans ses poids.
+
+Un modele n'est pas refuse pour son post-traitement : les operations que la cle refuse
+(recherche de maxima, suppression de doublons...) et tout ce qui en depend sont ecrits a
+part, dans host.onnx, pour etre executes sur l'ordinateur par onnxruntime. La coupure n'est
+acceptee que si cette part est legere.
 """
 
 import collections
@@ -19,6 +24,10 @@ from . import ir, onnx_fold
 log = logging.getLogger("ncs1.onnx_to_ir")
 OPSET = 13  # quand le modele ne dit pas sa version d'operations
 LINEAR = ("Conv", "MaxPool", "AveragePool")  # absorbe un bourrage de zeros qui les precede
+HEAVY = ("Conv", "ConvTranspose", "MatMul", "Gemm")  # le calcul : jamais laisse a l'hote
+HOST_SHARE = 0.02  # part du calcul toleree cote hote...
+HOST_MACS = 2e6  # ...et son plafond absolu, en multiplications-accumulations
+THIN = 16  # canaux de sortie a partir de lesquels une convolution 1x1 reste une convolution
 
 
 class Unsupported(RuntimeError):
@@ -38,22 +47,99 @@ def load(model):
 
 
 class Converted:
-    """Resultat d'une conversion : dossier du reseau IR et description."""
+    """Resultat d'une conversion : dossier du reseau IR et description.
+
+    host : liste des operations laissees a l'ordinateur (vide si tout tient sur la cle) ; elles
+    sont decrites par host.onnx dans le dossier, et la cle fournit a host.onnx les tenseurs
+    `cut` (qui font alors partie des sorties du reseau IR, sans etre celles du modele).
+    """
 
     def __init__(self, converter):
         self.directory = converter.net.save(converter.directory)
         self.name = converter.net.name
         self.inputs = dict((item["name"], item["shape"]) for item in converter.net.inputs)
-        self.outputs = dict((item["name"], item["shape"]) for item in converter.net.outputs)
+        self.outputs = dict(converter.final_outputs)  # les sorties du modele, et seulement elles
         self.layers = len(converter.net.layers)
         self.folded = converter.folded
         self.warnings = list(converter.warnings)
         self.operations = dict(converter.operations.most_common())
+        self.host = [node.op_type for node in converter.host_nodes]
+        self.cut = list(converter.cut)
+        # Description lue au chargement : le moteur nomme les sorties d'apres leur couche, pas
+        # d'apres leur tenseur, d'ou la correspondance.
+        import json
+        description = {"outputs": [[name, None if shape is None else [int(d) for d in shape]]
+                                   for name, shape in converter.final_outputs],
+                       "engine": dict((item["engine"], item["name"]) for item in converter.net.outputs),
+                       "host": list(converter.host_inputs) if converter.host_nodes else None}
+        with open(os.path.join(self.directory, "model.json"), "w", encoding="utf-8") as handle:
+            json.dump(description, handle)
+        if converter.host_nodes:
+            import onnx
+            onnx.save_model(converter.host_model, os.path.join(self.directory, "host.onnx"))
 
     def __str__(self):
-        return "%d couches IR (%s) ; %d noeud(s) evalue(s) a la conversion%s" % (
+        return "%d couches IR (%s) ; %d noeud(s) evalue(s) a la conversion%s%s" % (
             self.layers, ", ".join("%s x%d" % item for item in self.operations.items()), self.folded,
-            " ; %d avertissement(s)" % len(self.warnings) if self.warnings else "")
+            " ; %d avertissement(s)" % len(self.warnings) if self.warnings else "",
+            " ; post-traitement sur l'ordinateur : %s" % ", ".join(
+                "%s x%d" % item for item in collections.Counter(self.host).most_common()) if self.host else "")
+
+
+def fix_input_shapes(model, shapes):
+    """Fixe la forme des entrees d'un modele a axes dynamiques, avant sa conversion.
+
+    shapes : {nom d'entree : forme}, ou la forme de sa seule entree. Les calculs qui dependaient
+    de ces dimensions (grilles d'ancres, redimensionnements...) sont ensuite evalues a la
+    conversion comme n'importe quelle constante.
+    """
+    dynamic = [info for info in model.graph.input if info.name not in set(t.name for t in model.graph.initializer)]
+    if not isinstance(shapes, dict):
+        shapes = {info.name: shapes for info in dynamic}
+    for name, shape in shapes.items():
+        info = next((item for item in dynamic if item.name == name), None)
+        dims = list(info.type.tensor_type.shape.dim) if info is not None else None
+        if info is None or dims is None or len(dims) != len(shape) or any(not isinstance(d, int) or d <= 0 for d in shape):
+            raise Unsupported("forme %s incompatible avec l'entree « %s »" % (list(shape), name))
+        for dim, value in zip(dims, shape):
+            dim.ClearField("dim_param")
+            dim.dim_value = int(value)
+    return model
+
+
+def numpy_type(kind):
+    """Type numpy d'un type de tenseur ONNX."""
+    import onnx
+    mapping = getattr(onnx, "mapping", None)
+    if mapping is not None and hasattr(mapping, "tensor_dtype_to_np_dtype"):
+        return mapping.tensor_dtype_to_np_dtype(kind)
+    return onnx.helper.tensor_dtype_to_np_dtype(kind)
+
+
+def macs(node, shapes, constants):
+    """Multiplications-accumulations d'un noeud de calcul (0 pour les autres).
+
+    None si le noeud calcule mais qu'une forme manque : on ne peut alors pas le juger leger.
+    """
+    if node.op_type not in HEAVY:
+        return 0
+    out = shapes.get(node.output[0])
+    if not out or any(not isinstance(d, int) for d in out):
+        return None
+    attrs = onnx_fold.attributes(node)
+    if node.op_type in ("Conv", "ConvTranspose"):
+        weights = constants.get(node.input[1])
+        if weights is None:
+            return None
+        groups = int(attrs.get("group", 1))
+        per_group = weights.shape[0] if node.op_type == "Conv" else weights.shape[1]
+        kernel = list(attrs.get("kernel_shape", weights.shape[2:]))
+        return int(np.prod(out[2:], dtype=np.int64) * per_group * (weights.shape[1] if node.op_type == "Conv" else weights.shape[0])
+                   * np.prod(kernel, dtype=np.int64))
+    first = shapes.get(node.input[0])
+    if not first or any(not isinstance(d, int) for d in first):
+        return None
+    return int(np.prod(out, dtype=np.int64) * first[-1])
 
 
 def same_padding(size, kernel, stride, dilation, lower):
@@ -101,15 +187,10 @@ def resize_matrix(size_in, size_out, coordinate):
 
 
 def nearest_matrix(size_in, size_out, coordinate, nearest):
-    """Matrice de selection du plus proche voisin d'ONNX sur un axe, et si le choix va de soi.
-
-    La matrice a une ligne par sortie, avec un seul 1. Le booleen est vrai quand chaque sortie
-    designe l'echantillon qui est, de loin, le plus proche : tout arrondi au plus proche
-    convient alors, donc la couche Interpolate du moteur ; faux en cas d'equivoque d'arrondi
-    ou de mode « floor » ou « ceil ».
-    """
+    """Matrice de selection du plus proche voisin d'ONNX sur un axe : une ligne par sortie, avec
+    un seul 1, a l'echantillon que designent `coordinate` et `nearest`."""
     if size_in == size_out:
-        return np.eye(size_in, dtype=np.float32), True
+        return np.eye(size_out, dtype=np.float32)
     source = source_coordinates(size_in, size_out, coordinate)
     low, high = np.floor(source), np.ceil(source)
     if nearest not in ("round_prefer_floor", "round_prefer_ceil"):
@@ -118,23 +199,43 @@ def nearest_matrix(size_in, size_out, coordinate, nearest):
         chosen = np.where(source - low <= 0.5, low, high)
     else:
         chosen = np.where(source - low < 0.5, low, high)
-    clear = nearest in ("round_prefer_floor", "round_prefer_ceil") and bool(
-        np.all(np.minimum(np.abs(source - low), np.abs(high - source)) < 0.5 - 1e-9))
     # Un echantillon hors entree cede la place a l'autre (ONNX), quand il existe.
     chosen = np.where((chosen < 0) | (chosen >= size_in), np.where(chosen == low, high, low), chosen)
     matrix = np.zeros((size_out, size_in))
     matrix[np.arange(size_out), np.clip(chosen, 0, size_in - 1).astype(np.int64)] = 1.0
-    return matrix.astype(np.float32), clear
+    return matrix.astype(np.float32)
+
+
+def engine_nearest(matrix, size_in):
+    """Vrai si la matrice de selection d'un axe designe l'echantillon i // k, avec k entier
+    (agrandissement entier, k = sorties / entrees ; l'identite pour k = 1).
+
+    C'est le seul cas ou la couche Interpolate du moteur, en plus proche voisin, a ete verifiee
+    conforme a ONNX ; ailleurs sa regle d'arrondi est la sienne. Elle donne alors le resultat
+    attendu pour une couche, au lieu de deux produits matriciels.
+    """
+    size_out = matrix.shape[0]
+    if size_out % size_in or size_out < size_in:
+        return False
+    return bool(np.array_equal(matrix.argmax(axis=1), np.arange(size_out) // (size_out // size_in)))
 
 
 class Converter:
     """Traduit un graphe ONNX en reseau IR, couche par couche."""
 
-    def __init__(self, model, directory=None, name=None):
-        self.graph = model.graph
+    def __init__(self, model, directory=None, name=None, input_shapes=None):
+        if input_shapes:
+            fix_input_shapes(model, input_shapes)
+        self.model, self.graph = model, model.graph
         self.opset = next((o.version for o in model.opset_import if o.domain in ("", "ai.onnx")), OPSET)
         self.directory = directory
-        self.net = ir.Network(name or self.graph.name or "ncs1")
+        self.name = name or self.graph.name or "ncs1"
+        self._shapes, self._types = None, {}  # formes et types de tous les tenseurs, une fois inferees
+        self._reset()
+
+    def _reset(self):
+        """Remet le convertisseur a neuf : on recommence, avec un noeud de plus a laisser a l'hote."""
+        self.net = ir.Network(self.name)
         self.constants, self.shapes, self.ports = {}, {}, {}
         self.aliases, self.pads, self.scales = {}, {}, {}
         self.operations = collections.Counter()
@@ -144,6 +245,8 @@ class Converter:
         self.slice_groups = {}  # sortie du premier Slice d'un groupe -> (axe, membres) remplaces par un Split
         self.absorbed = set()  # sorties de noeuds deja integres a d'autres
         self._emitted = {}
+        self.host_nodes, self.cut, self.final_outputs, self.host_model, self.host_inputs = [], [], [], None, []
+        self._failing = None  # noeud dont l'emetteur vient de refuser, a essayer cote hote
 
     # -- parcours ----------------------------------------------------------------------------------
 
@@ -175,6 +278,74 @@ class Converter:
         return order
 
     def run(self):
+        """Traduit le modele ; ce que la cle refuse passe en post-traitement sur l'ordinateur.
+
+        Les operations sans emetteur, et tout ce qui en depend, sont d'emblee laissees a
+        l'hote. Une operation emise mais refusee pour ses parametres l'est a son tour : on
+        recommence avec un noeud de plus a laisser a l'hote, jusqu'a ce que la conversion passe.
+        """
+        forced = []  # une liste : les noeuds ne sont pas hachables, on les compare en valeur
+        for _ in range(len(self.graph.node) + 1):
+            try:
+                return self._convert(forced)
+            except Unsupported:
+                if self._failing is None or self._failing in forced:
+                    raise
+                forced.append(self._failing)
+
+    def _host_nodes(self, nodes, forced):
+        """Noeuds laisses a l'ordinateur : ceux que la cle ne sait pas executer, et leur descendance."""
+        host, tensors = set(), set()
+        for node in nodes:
+            refused = node in forced or (node.op_type not in EMITTERS and node.op_type not in onnx_fold.FOLDABLE)
+            if refused or any(name in tensors for name in node.input):
+                host.add(id(node))
+                tensors.update(name for name in node.output if name)
+        return host
+
+    def _inferred_shapes(self):
+        """Formes de tous les tenseurs du modele d'apres l'inferencement de formes ; incomplet s'il echoue."""
+        if self._shapes is None:
+            import onnx
+            try:
+                model = onnx.shape_inference.infer_shapes(self.model)
+            except Exception:  # noqa: BLE001 - modele que l'inferencement ne digere pas
+                model = self.model
+            shapes, types = {}, {}
+            for info in list(model.graph.value_info) + list(model.graph.input) + list(model.graph.output):
+                dims = onnx_fold.shape_of(info)
+                if all(isinstance(d, int) for d in dims):
+                    shapes[info.name] = list(dims)
+                types[info.name] = info.type.tensor_type.elem_type
+            for tensor in model.graph.initializer:
+                shapes[tensor.name] = list(tensor.dims)
+                types[tensor.name] = tensor.data_type
+            self._shapes, self._types = shapes, types
+        return self._shapes
+
+    def _check_host(self, nodes, host):
+        """Refuse la coupure si l'ordinateur devrait faire du vrai calcul."""
+        if not host:
+            return
+        shapes, total, left, first = self._inferred_shapes(), 0, 0, None
+        for node in nodes:
+            work = macs(node, shapes, self.constants) if node.op_type in HEAVY else 0
+            if work is None:
+                if id(node) in host:
+                    raise Unsupported("l'operation %s est refusee au coeur du reseau (noeud « %s »)"
+                                      % (node.op_type, node.name))
+                continue
+            total += work
+            if id(node) in host:
+                left += work
+                first = first or node
+        if left > HOST_MACS or left > HOST_SHARE * total:
+            raise Unsupported("l'operation %s du noeud « %s » est refusee par la cle et %g multiplications-"
+                              "accumulations en dependent : trop pour en faire un post-traitement"
+                              % (first.op_type, first.name, left))
+
+    def _convert(self, forced):
+        self._reset()
         for tensor in self.graph.initializer:
             array = onnx_fold.numpy_helper.to_array(tensor)
             self.constants[tensor.name], self.shapes[tensor.name] = array, list(array.shape)
@@ -183,14 +354,19 @@ class Converter:
                 continue
             shape = onnx_fold.shape_of(info)
             if any(not isinstance(d, int) or d <= 0 for d in shape):
-                raise Unsupported("forme dynamique pour l'entree « %s » : %s" % (info.name, shape))
+                raise Unsupported("forme dynamique pour l'entree « %s » : %s ; fixer sa forme (ncs1 convert M.onnx "
+                                  "--input-shape 1x3xHxW, ou convert(M, input_shapes=...))" % (info.name, shape))
             self.ports[info.name] = self.net.parameter(info.name, shape)
             self.shapes[info.name] = shape
         nodes = self._order()
+        host = self._host_nodes(nodes, forced)
+        self._check_host(nodes, host)
         self.uses = collections.Counter(name for node in nodes for name in node.input if name)
         self.uses.update(info.name for info in self.graph.output)
-        self._prepare(nodes)
+        self._prepare([node for node in nodes if id(node) not in host])  # rien ne se fond d'un cote a l'autre
         for node in nodes:
+            if id(node) in host:
+                continue
             if node.output[0] in self.absorbed:
                 self.folded += 1  # deja integre a un autre noeud
                 continue
@@ -207,14 +383,83 @@ class Converter:
                 continue
             emit = getattr(self, "on_" + node.op_type, None)
             if emit is None:
+                if node not in forced:
+                    self._failing = node
                 raise Unsupported("l'operation %s n'est pas prise en charge (noeud « %s »)" % (node.op_type, node.name))
-            emit(node)
-        for info in self.graph.output:
-            name = self.target(info.name)
-            if name not in self.ports and name not in self.constants:
-                raise Unsupported("la sortie « %s » n'est pas produite" % info.name)
-            self.net.result(self.source(name), self.shapes[name], info.name)
+            try:
+                emit(node)
+            except Unsupported:
+                if node not in forced:
+                    self._failing = node  # ses parametres ne passent pas : a essayer cote hote
+                raise
+        self._finish(host, nodes)
         return Converted(self)
+
+    def _finish(self, host, nodes):
+        """Les sorties du reseau IR, et le graphe ONNX du post-traitement laisse a l'ordinateur."""
+        from onnx import helper, numpy_helper
+        self.host_nodes = [node for node in nodes if id(node) in host]
+        self.final_outputs = []
+        if not self.host_nodes:
+            for info in self.graph.output:
+                name = self.target(info.name)
+                if name not in self.ports and name not in self.constants:
+                    raise Unsupported("la sortie « %s » n'est pas produite" % info.name)
+                self.net.result(self.source(name), self.shapes[name], info.name)
+                self.final_outputs.append((info.name, list(self.shapes[name])))
+            return
+        if not self.operations and not self.folded:
+            raise Unsupported("rien ne reste a calculer sur la cle : l'operation %s du noeud « %s » est refusee "
+                              "et tout le modele en depend" % (self.host_nodes[0].op_type, self.host_nodes[0].name))
+        produced = set(name for node in self.host_nodes for name in node.output if name)
+        consumed = set(name for node in self.host_nodes for name in node.input if name)
+        # Ce que l'ordinateur attend de la cle : les entrees de son graphe que la cle produit, et
+        # les sorties du modele que la cle produit entierement.
+        wanted = consumed - produced - set(self.constants)
+        wanted.update(info.name for info in self.graph.output if info.name not in produced)
+        initializers = [tensor for tensor in self.graph.initializer if tensor.name in consumed]
+        known = set(tensor.name for tensor in initializers)
+        self._inferred_shapes()
+        for name in sorted(consumed & set(self.constants)):
+            if name in known:
+                continue
+            # Une valeur evaluee a la conversion reprend la forme et le type du modele : le pliage
+            # range un scalaire en tableau d'un element, et numpy calcule en double.
+            array, kind = self.constants[name], self._types.get(name)
+            shape = self._shapes.get(name)
+            if shape is not None and int(np.prod(shape, dtype=np.int64)) == array.size:
+                array = array.reshape(shape)
+            if kind:
+                try:
+                    array = array.astype(numpy_type(kind))
+                except (ValueError, TypeError):
+                    pass
+            initializers.append(numpy_helper.from_array(array, name))  # ascontiguousarray ferait un tableau d'un scalaire
+        given = set(info.name for info in self.graph.input)
+        inputs = []
+        for name in sorted(wanted):
+            source = self.target(name)
+            if source not in self.ports:
+                raise Unsupported("la sortie « %s » n'est pas produite" % name)
+            self.net.result(self.source(name), self.shapes[source], name)
+            if name not in given:  # un tenseur intermediaire, que la cle renvoie desormais
+                self.cut.append(name)
+                inputs.append(helper.make_tensor_value_info(name, helper.TensorProto.FLOAT, self.shapes[source]))
+        inputs.extend(info for info in self.graph.input if info.name in consumed and info.name not in self.constants)
+        outputs = [info for info in self.graph.output if info.name in produced]
+        # Les indications de formes du modele accompagnent ses noeuds : sans elles, l'inferencement
+        # de formes d'onnxruntime s'egare sur les tenseurs de taille variable de ce post-traitement.
+        internal = set(name for node in self.host_nodes for name in list(node.input) + list(node.output) if name)
+        hints = [info for info in self.graph.value_info if info.name in internal]
+        graph = helper.make_graph(self.host_nodes, self.graph.name + "_post", inputs, outputs, initializer=initializers,
+                                  value_info=hints)
+        self.host_model = helper.make_model(graph, opset_imports=list(self.model.opset_import), producer_name="ncs1")
+        self.host_model.ir_version = self.model.ir_version
+        self.host_inputs = [info.name for info in inputs]
+        shapes = self._inferred_shapes()
+        for info in self.graph.output:
+            dims = shapes.get(info.name) or onnx_fold.shape_of(info)
+            self.final_outputs.append((info.name, list(dims) if all(isinstance(d, int) for d in dims) else None))
 
     def _prepare(self, nodes):
         """Repere ce qui sera fondu dans une convolution : les normalisations qui les suivent."""
@@ -260,8 +505,8 @@ class Converter:
 
     def _static_slice(self, node):
         """Un decoupage d'un seul axe a parametres constants : (axe, debut, fin), sinon None."""
-        if self.opset < 10 or len(node.input) < 3:
-            return None
+        if node.op_type != "Slice" or self.opset < 10 or len(node.input) < 3:
+            return None  # seule une coupe est une coupe : une convolution a aussi trois entrees
         if any(not name or name not in self.constants for name in node.input[1:3]):
             return None
         starts, ends = self.constants[node.input[1]], self.constants[node.input[2]]
@@ -483,11 +728,32 @@ class Converter:
         data = {"auto_pad": "explicit", "strides": ir.csv(stride), "dilations": ir.csv(dilation),
                 "pads_begin": ir.csv(begin), "pads_end": ir.csv(end)}
         biased = gamma is not None or (len(node.input) > 2 and node.input[2])
+        if (kh == kw == 1 and stride == [1, 1] and dilation == [1, 1] and group == 1 and outputs <= THIN
+                and not any(begin) and not any(end) and x[0] == 1):
+            self._thin_conv(node, x_name, weights.reshape(outputs, per_group), bias, shape, label, final, biased)
+            return
         conv = self.emit(node, "GroupConvolution", [x_name, self.constant(label + "/weights", weights)], shape,
                          data, suffix="/conv" if biased else "")
         if biased:
             self.emit(node, "Add", [conv, self.constant(label + "/bias", bias.reshape(1, outputs, 1, 1))], shape,
                       output=final)
+
+    def _thin_conv(self, node, x_name, weights, bias, shape, label, final, biased):
+        """Convolution 1x1 a tres peu de canaux de sortie, en produit matriciel.
+
+        Sur la cle, la couche de convolution n'ecrit alors qu'une partie de sa sortie : des NaN
+        apparaissent et le materiel en reste abime. On aplatit, on multiplie, on remet en forme,
+        ce qui calcule la meme chose et passe partout.
+        """
+        flat, product = node.output[0] + "_plat", node.output[0] + "_produit"
+        outputs, cells = weights.shape[0], int(np.prod(shape[2:], dtype=np.int64))
+        self.reshape(node, x_name, [weights.shape[1], cells], output=flat)
+        self.emit(node, "MatMul", [self.constant(label + "/weights", weights), flat], [outputs, cells],
+                  {"transpose_a": "false", "transpose_b": "false"}, output=product)
+        self.reshape(node, product, shape, output=node.output[0] + "/conv" if biased else final)
+        if biased:
+            self.emit(node, "Add", [node.output[0] + "/conv", self.constant(label + "/bias", bias.reshape(1, outputs, 1, 1))],
+                      shape, output=final)
 
     def on_MaxPool(self, node):
         self.pool(node, "MaxPool")
@@ -785,8 +1051,12 @@ class Converter:
         shape = self.shape(node.input[0])
         axis = int(self.constants[node.input[1]]) if self.opset >= 18 else int(attrs.get("axis", 0))
         axis %= len(shape)
-        count = len(node.output)
-        if "split" in attrs or (len(node.input) > 2 and node.input[2]):
+        # La taille des parts est un attribut avant l'ensemble 13, une entree ensuite : l'export
+        # de PyTorch la donne meme quand elles sont egales.
+        sizes = list(attrs["split"]) if "split" in attrs else []
+        if not sizes and 13 <= self.opset < 18 and len(node.input) > 2 and node.input[2]:
+            sizes = [int(v) for v in self.constants[node.input[2]]]
+        if sizes and (len(sizes) != len(node.output) or len(set(sizes)) != 1):
             raise Unsupported("Split en parts inegales (noeud « %s »)" % node.name)
         self._split(node, node.input[0], axis, list(node.output))
 
@@ -837,7 +1107,7 @@ class Converter:
         x = self.shape(node.input[0])
         if len(node.input) > 1 and node.input[1] and node.input[1] in self.constants:
             roi = np.asarray(self.constants[node.input[1]], np.float64)
-            if roi.size and (roi[:4].any() or not np.allclose(roi[4:], 1)):
+            if roi.any() and (roi[:4].any() or not np.allclose(roi[4:], 1)):  # tout a zero : pas de rognage
                 raise Unsupported("Resize avec rognage (noeud « %s »)" % node.name)
         if len(node.input) > 3 and node.input[3] and node.input[3] in self.constants and len(self.constants[node.input[3]]):
             scales = np.asarray(self.constants[node.input[3]], np.float64) / np.array(x)
@@ -872,9 +1142,15 @@ class Converter:
             return
         if nearest not in NEAREST:
             raise Unsupported("regle du plus proche voisin « %s » (noeud « %s »)" % (nearest, node.name))
-        rows, clear_rows = nearest_matrix(x[2], shape[2], coordinate, nearest)
-        columns, clear_columns = nearest_matrix(x[3], shape[3], coordinate, nearest)
-        if clear_rows and clear_columns:
+        rows, columns = nearest_matrix(x[2], shape[2], coordinate, nearest), nearest_matrix(x[3], shape[3], coordinate, nearest)
+        changed = [axis for axis in (2, 3) if shape[axis] != x[axis]]
+        if not changed:
+            self.alias(node)
+            return
+        # La couche native ne convient que d'un agrandissement entier sur ses deux axes a la fois :
+        # le moteur refuse un seul axe (« should be converted to Interp »), et la cle se trompe si
+        # l'un des deux garde sa taille. Ailleurs, deux produits matriciels exacts.
+        if len(changed) == 2 and engine_nearest(rows, x[2]) and engine_nearest(columns, x[3]):
             self.emit(node, "Interpolate",
                       [node.input[0], self.constant((node.name or node.output[0]) + "/size", np.array(shape[2:], np.int64))],
                       shape, {"axes": "2,3", "mode": mode, "align_corners": "0", "antialias": "0",
@@ -966,6 +1242,9 @@ def inspect(model):
     return dict(counter.most_common()), sorted(set(counter) - SUPPORTED)
 
 
-def convert(model, directory=None):
-    """Traduit un modele ONNX en reseau IR (net.xml et net.bin) dans le dossier ; renvoie Converted."""
-    return Converter(load(model), directory).run()
+def convert(model, directory=None, input_shapes=None):
+    """Traduit un modele ONNX en reseau IR (net.xml et net.bin) dans le dossier ; renvoie Converted.
+
+    input_shapes fixe la forme des entrees a axes dynamiques (voir fix_input_shapes).
+    """
+    return Converter(load(model), directory, input_shapes=input_shapes).run()

@@ -9,6 +9,8 @@
   bench     CIBLE             latence et debit (CIBLE : modele .onnx ou dossier traduit)
   run       CIBLE --input F   une entree (.npy), sorties dans des fichiers .npy
   classify  IMAGE [--model M]   demonstration : classe une photo avec un modele ImageNet
+  detect    [IMAGE...]          demonstration : detecte des objets (YOLOv8n), sur des images ou un flux
+  faces     [IMAGE...]          demonstration : detecte des visages (YuNet), sur des images ou un flux
 
 La conversion et la verification demandent le paquet onnx (et onnxruntime pour la
 comparaison) ; le reste n'a besoin que de numpy et de Docker Desktop.
@@ -18,6 +20,7 @@ import argparse
 import logging
 import os
 import subprocess
+import tempfile
 
 import numpy as np
 
@@ -42,11 +45,20 @@ def _start(args):
         raise SystemExit("%s\nLe moteur se prepare une fois pour toutes :  python -m ncs1 build" % error)
 
 
+def _shapes(args):
+    """Formes d'entree demandees : {nom : forme}, une forme seule, ou rien."""
+    wanted = getattr(args, "input_shape", None) or []
+    if len(wanted) == 1 and "=" not in wanted[0]:
+        return tuple(int(d) for d in wanted[0].lower().split("x"))
+    return dict((item.split("=", 1)[0], tuple(int(d) for d in item.split("=", 1)[1].lower().split("x")))
+                for item in wanted)
+
+
 def _target(args, target):
     """Dossier du reseau IR : le dossier donne, ou la traduction du modele .onnx."""
     if target.lower().endswith(".onnx"):
         from . import convert
-        converted = convert(target, args.output or os.path.splitext(target)[0])
+        converted = convert(target, args.output or os.path.splitext(target)[0], input_shapes=_shapes(args))
         print(converted)
         for warning in converted.warnings:
             print("AVERTISSEMENT : %s" % warning)
@@ -90,6 +102,9 @@ def command_devices(args):
         print("Moteur %s ; peripheriques : %s" % (engine.build, ", ".join(info["devices"]) or "aucun"))
         for name, details in info["info"].items():
             print("  %s : %s" % (name, details.get("full_device_name") or details.get("build")))
+            for key, value in sorted((details.get("config") or {}).items()):  # avec -v : les reglages du greffon
+                if args.verbose:
+                    print("      %s = %s" % (key, value))
     return 0 if "MYRIAD" in info["devices"] else 1
 
 
@@ -112,7 +127,8 @@ def command_inspect(args):
     operations, unsupported = inspect(args.model)
     print("%d operations : %s" % (sum(operations.values()), ", ".join("%s x%d" % item for item in operations.items())))
     if unsupported:
-        print("NON PRISES EN CHARGE : %s" % ", ".join(unsupported))
+        print("REFUSEES PAR LA CLE : %s (acceptees en fin de reseau, en post-traitement sur l'ordinateur)"
+              % ", ".join(unsupported))
         return 1
     print("Tout est pris en charge.")
     return 0
@@ -120,7 +136,7 @@ def command_inspect(args):
 
 def command_convert(args):
     from . import convert
-    converted = convert(args.model, args.output or os.path.splitext(args.model)[0])
+    converted = convert(args.model, args.output or os.path.splitext(args.model)[0], input_shapes=_shapes(args))
     print(converted)
     print("Ecrit dans %s" % converted.directory)
     for warning in converted.warnings:
@@ -263,9 +279,32 @@ def command_selftest(args):
     return 1 if run(args.device, args.filter, args.verbose) else 0
 
 
+def command_detect(args):
+    _prepare(args)
+    from . import apps, convert
+    args.size = int(args.size)
+    converted = convert(args.model or apps.detector(args.size), os.path.join(tempfile.mkdtemp(prefix="ncs1-detect-"), "net"))
+    print(converted)
+    with _start(args) as engine:
+        loaded = engine.load(converted.directory)
+        return apps.run(loaded, apps.Detector("objets", next(iter(converted.inputs.values()))[2]), args)
+
+
+def command_faces(args):
+    _prepare(args)
+    from . import apps, convert
+    width, height = (int(d) for d in args.size.lower().split("x"))
+    converted = convert(args.model or apps.faces_model(), os.path.join(tempfile.mkdtemp(prefix="ncs1-faces-"), "net"),
+                        input_shapes=(1, 3, height, width))
+    print(converted)
+    with _start(args) as engine:
+        return apps.run(engine.load(converted.directory), apps.Detector("visages", (width, height)), args)
+
+
 COMMANDS = {"status": command_status, "reset": command_reset, "devices": command_devices, "build": command_build,
             "inspect": command_inspect, "convert": command_convert, "check": command_check, "bench": command_bench,
-            "run": command_run, "classify": command_classify, "selftest": command_selftest}
+            "run": command_run, "classify": command_classify, "selftest": command_selftest,
+            "detect": command_detect, "faces": command_faces}
 
 
 def main(argv=None):
@@ -278,11 +317,15 @@ def main(argv=None):
     for name, positional in (("inspect", "model"), ("convert", "model")):
         sub.add_parser(name, help="operations d'un modele" if name == "inspect" else "traduit un modele").add_argument(positional)
     sub.choices["convert"].add_argument("output", nargs="?", help="dossier du reseau traduit")
+    sub.choices["convert"].add_argument("--input-shape", action="append", metavar="[NOM=]NxCxHxW",
+                                        help="forme d'une entree a axes dynamiques (a repeter par entree)")
     for name, positional, help_text in (("check", "model", "traduit et compare a onnxruntime"),
                                         ("bench", "target", "latence et debit"), ("run", "target", "une inference")):
         command = sub.add_parser(name, help=help_text)
         command.add_argument(positional)
         command.add_argument("--output", help="dossier du reseau traduit (pour un modele .onnx)")
+        command.add_argument("--input-shape", action="append", metavar="[NOM=]NxCxHxW",
+                             help="forme d'une entree a axes dynamiques (a repeter par entree)")
     for option, default, help_text in (("--runs", 50, "nombre d'inferences mesurees"), ("--warmup", 10, "inferences d'echauffement"),
                                        ("--pipeline", 1, "inferences simultanees")):
         sub.choices["bench"].add_argument(option, type=int, default=default, help=help_text)
@@ -294,6 +337,20 @@ def main(argv=None):
                         "(defaut : MobileNet v3 small de torchvision, exporte une fois)")
     classify.add_argument("--output", help="dossier du reseau traduit")
     classify.add_argument("--labels", default=LABELS, help="noms des classes, un par ligne")
+    for name, help_text, size, size_help in (
+            ("detect", "detecte des objets (YOLOv8n, 80 classes) dans des images ou un flux", "224",
+             "cote de l'entree du modele (defaut : 224 ; 320 est plus precis, plus lent)"),
+            ("faces", "detecte des visages et leurs points (YuNet) dans des images ou un flux", "320x256",
+             "largeurxhauteur de l'entree du modele (defaut : 320x256 ; 640x640 est le format d'origine)")):
+        command = sub.add_parser(name, help=help_text)
+        command.add_argument("images", nargs="*", help="images a annoter ; sans elles, la camera")
+        command.add_argument("--model", help="modele .onnx (YOLO exporte avec nms=True, ou YuNet)")
+        command.add_argument("--source", help="numero de camera (0) ou fichier video, a la place de la camera")
+        command.add_argument("--size", default=size, help=size_help)
+        command.add_argument("--frames", type=int, help="nombre d'images du flux a traiter")
+        command.add_argument("--save", help="ecrire les images annotees dans ce fichier video")
+        command.add_argument("--out", help="dossier des images annotees (a cote des originales par defaut)")
+        command.add_argument("--show", action="store_true", help="afficher les images dans une fenetre (Echap ferme)")
     sub.add_parser("selftest", help="batterie d'operations, onnxruntime contre le moteur").add_argument(
         "--filter", default="", help="ne lancer que les cas dont le nom contient ce texte")
     for command in sub.choices.values():
