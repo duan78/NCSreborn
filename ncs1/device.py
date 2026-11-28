@@ -54,26 +54,27 @@ def describe(instance):
         device.close()
 
 
-def fetch_firmware(image=None):
-    """Extrait le firmware de la cle de l'image Docker du moteur, vers le dossier firmware/ du paquet.
+def ensure_firmware(image=None):
+    """Chemin du firmware de la cle, extrait de l'image Docker du moteur s'il manque au paquet.
 
-    Ce firmware est un binaire d'Intel : le paquet ne le redistribue pas, il le prend a sa
-    source officielle. Seul le demarrage direct (boot) en a besoin ; le moteur, lui, utilise
-    celui de son image. Renvoie le chemin du firmware extrait.
+    Le firmware est livre avec le paquet, pris dans l'image officielle 2020.3.2 (voir le
+    dossier firmware/). Seul le demarrage direct (boot) en a besoin ; le moteur, lui, utilise
+    celui de son image. Renvoie le chemin du firmware, apres en avoir verifie l'empreinte.
     """
     from .client import ENGINE_IMAGE
-    os.makedirs(os.path.dirname(FIRMWARE), exist_ok=True)
-    container = "ncs1-firmware-%d" % os.getpid()
-    quiet = dict(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    subprocess.run(["docker", "create", "--name", container, image or ENGINE_IMAGE], check=True, stdout=subprocess.DEVNULL)
-    try:
-        subprocess.run(["docker", "cp", container + ":" + FIRMWARE_IN_IMAGE, FIRMWARE], check=True)
-    finally:
-        subprocess.run(["docker", "rm", container], check=False, **quiet)
+    if not os.path.isfile(FIRMWARE):
+        os.makedirs(os.path.dirname(FIRMWARE), exist_ok=True)
+        container = "ncs1-firmware-%d" % os.getpid()
+        quiet = dict(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(["docker", "create", "--name", container, image or ENGINE_IMAGE], check=True, stdout=subprocess.DEVNULL)
+        try:
+            subprocess.run(["docker", "cp", container + ":" + FIRMWARE_IN_IMAGE, FIRMWARE], check=True)
+        finally:
+            subprocess.run(["docker", "rm", container], check=False, **quiet)
     with open(FIRMWARE, "rb") as handle:
         digest = hashlib.sha256(handle.read()).hexdigest()
     if digest != FIRMWARE_SHA256:
-        log.warning("le firmware extrait differe de celui de l'image 2020.3.2 (%s)", digest)
+        log.warning("le firmware %s differe de celui de l'image 2020.3.2 (empreinte %s)", FIRMWARE, digest)
     return FIRMWARE
 
 
@@ -83,7 +84,8 @@ def boot(instance=None, firmware=FIRMWARE, timeout=20.0):
     Renvoie l'identifiant de la cle en etat firmware ; None si elle ne reapparait pas. C'est un
     diagnostic (le moteur fait de lui-meme cette mise en route) : apres, la cle est en etat
     « firmware », qu'il faut ramener au bootloader (reset) avant de s'en servir. Le firmware
-    vient de l'image du moteur (python -m ncs1 build l'extrait).
+    est livre dans le dossier firmware/ du paquet ; s'il manque, python -m ncs1 build
+    l'extrait de l'image du moteur.
     """
     instance = instance or next((item["instance"] for item in list() if item["pid"] == xlink.PID_BOOTLOADER), None)
     if instance is None:

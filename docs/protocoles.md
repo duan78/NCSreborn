@@ -40,8 +40,9 @@ la clé disparaît et réapparaît avec l'identifiant `03e7:f63b`.
 
 C'est ce que fait le greffon Myriad à chaque session (à travers le relais et la passerelle,
 par tranches de 262 144 octets), et ce que reproduit `ncs1.device.boot` directement depuis
-Windows, par tranches de 1 Mo. Le firmware vient de l'image officielle du moteur, d'où
-`ncs1 build` l'extrait (`ncs1/device.py`, `fetch_firmware`).
+Windows, par tranches de 1 Mo. Le firmware est livré dans `ncs1/firmware/` (pris dans
+l'image officielle du moteur, empreinte dans le `README.md` de ce dossier) ; `ncs1 build` en
+vérifie l'empreinte et l'extrait de l'image s'il manque (`ncs1/device.py`, `ensure_firmware`).
 
 ## 3. XLink : le dialogue avec le firmware
 

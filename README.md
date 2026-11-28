@@ -123,9 +123,9 @@ du dépôt. Sans l'extra `convert`, tout fonctionne sauf `inspect`, `convert`, `
 `selftest`.
 
 `ncs1 build` construit l'image `ncs1-runtime:2020.3.2` à partir de l'image officielle
-`openvino/ubuntu18_runtime:2020.3.2` (0,5 Go de téléchargement, 1,55 Go sur disque), puis en
-extrait le firmware de la clé vers `ncs1/firmware/` (voir *Ce que ce dépôt ne contient
-pas*).
+`openvino/ubuntu18_runtime:2020.3.2` (0,5 Go de téléchargement, 1,55 Go sur disque), puis
+vérifie le firmware de la clé livré dans `ncs1/firmware/` (et l'extrait de l'image s'il
+manque).
 
 ## En ligne de commande
 
@@ -246,10 +246,6 @@ compte dans la division, donc la traduction exclut le bourrage puis corrige le r
 
 ## Ce que ce dépôt ne contient pas
 
-- **Le firmware de la clé** (`usb-ma2450.mvcmd`, 1,8 Mo). C'est un binaire d'Intel, il n'est
-  pas redistribué ici : `ncs1 build` l'extrait de l'image officielle vers
-  `ncs1/firmware/`. Le moteur n'en a pas besoin (il utilise celui de son image) ; seul le
-  démarrage direct depuis Windows (`ncs1.device.boot`, un diagnostic) le lit.
 - **Le moteur d'inférence** : il vient de l'image Docker officielle
   `openvino/ubuntu18_runtime:2020.3.2`, téléchargée par `ncs1 build`.
 - **Des modèles** : les réseaux d'essai (torchvision) ne sont pas distribués avec ce dépôt ;
@@ -263,7 +259,7 @@ compte dans la division, donc la traduction exclut le bourrage puis corrige le r
 | `ncs1/usbproto.py` | protocole entre le relais et la passerelle |
 | `ncs1/relay.py` | le relais USB sur la boucle locale |
 | `ncs1/xlink.py` | dialogue direct avec le firmware (sonde, redémarrage) |
-| `ncs1/device.py` | état de la clé, démarrage du firmware, extraction du firmware |
+| `ncs1/device.py` | état de la clé, démarrage du firmware, contrôle du firmware |
 | `ncs1/rpc.py` | échange de messages et de tenseurs (utilisé des deux côtés) |
 | `ncs1/client.py` | `Engine` et `Model` : relais, conteneur, inférences, mesures |
 | `ncs1/ir.py` | écriture du format IR v10 du moteur |
@@ -272,6 +268,7 @@ compte dans la division, donc la traduction exclut le bourrage puis corrige le r
 | `ncs1/selftest.py` | batterie d'opérations, onnxruntime contre le moteur |
 | `ncs1/cli.py`, `ncs1/__main__.py` | la ligne de commande |
 | `ncs1/docker/` | image du moteur : `Dockerfile`, passerelle `libusb_relay.c`, serveur `ncs_server.py` |
+| `ncs1/firmware/usb-ma2450.mvcmd` | le firmware Myriad 2 de la clé (1,8 Mo), binaire d'Intel pris dans l'image officielle 2020.3.2 |
 | `ncs1/data/imagenet_classes.txt` | noms des classes ImageNet, pour la démonstration |
 | `docs/protocoles.md` | USB, XLink, relais, échange avec le moteur |
 | `docs/moteur-2020.3.md` | comportements du moteur, parades, méthode de vérification |

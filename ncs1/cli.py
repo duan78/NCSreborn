@@ -99,10 +99,10 @@ def command_build(args):
                         PACKAGE]) != 0:
         raise SystemExit("La construction a echoue : Docker Desktop est-il lance, l'hote est-il joignable ?")
     try:
-        print("Image construite. Firmware de la cle extrait vers %s." % device.fetch_firmware())
+        print("Image construite. Firmware de la cle en place : %s." % device.ensure_firmware())
     except (OSError, subprocess.CalledProcessError) as error:
         # Rien de grave : seul le demarrage direct de la cle (ncs1.device.boot) lit ce fichier.
-        print("Image construite, mais le firmware n'en a pas ete extrait (%s).\n"
+        print("Image construite, mais le firmware de la cle n'a pu etre extrait (%s).\n"
               "Le moteur utilise celui de son image ; seul ncs1.device.boot lit ce fichier." % error)
     return 0
 

@@ -25,4 +25,4 @@ Homepage = "https://github.com/duan78/NCSreborn"
 packages = ["ncs1"]
 
 [tool.setuptools.package-data]
-ncs1 = ["data/*.txt", "docker/*"]
+ncs1 = ["firmware/*.mvcmd", "data/*.txt", "docker/*"]
