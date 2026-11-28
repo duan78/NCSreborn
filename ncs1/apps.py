@@ -82,7 +82,8 @@ class Detector:
             return canvas.transpose(2, 0, 1)[None].astype(np.float32) / 255.0, (scale, left, top)
         width, height = self.size
         resized = cv2.resize(frame, (width, height), interpolation=cv2.INTER_LINEAR)
-        padded, self.padded = vision.pad(resized)[0], vision.pad(resized)[1:]
+        padded, padded_width, padded_height = vision.pad(resized)
+        self.padded = (padded_width, padded_height)
         return np.ascontiguousarray(padded.transpose(2, 0, 1)[None].astype(np.float32)), (frame.shape[1] / width, frame.shape[0] / height)
 
     def decode(self, outputs, geometry):
