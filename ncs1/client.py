@@ -1,0 +1,241 @@
+"""Le moteur d'inference dans son conteneur Docker, branche sur la cle par le relais.
+
+Tout tient dans un objet : le relais USB (fil d'execution local, boucle locale uniquement),
+le conteneur, et l'echange de messages avec le moteur qu'il contient, par une prise TCP
+publiee sur 127.0.0.1. Les fichiers d'un modele sont envoyes par ce meme canal : rien a
+monter ni a copier.
+
+    with Engine() as engine:
+        model = engine.load("mon_modele")          # dossier contenant net.xml et net.bin
+        outputs, ms = model.infer({"input": image})
+"""
+
+import logging
+import os
+import socket
+import subprocess
+import threading
+import time
+
+import numpy as np
+
+from . import rpc, xlink
+from .relay import Relay
+
+log = logging.getLogger("ncs1.client")
+
+ENGINE_IMAGE = "ncs1-runtime:2020.3.2"
+ENGINE_PORT = 4999  # porte du moteur dans le conteneur
+IR_FILES = ("net.xml", "net.bin")
+START_TIMEOUT_S = 180.0  # lancement de Docker puis chargement des plugins du moteur
+CALL_TIMEOUT_S = 3600.0
+
+
+class EngineError(RuntimeError):
+    """Le moteur a refuse une requete."""
+
+
+class EngineClosed(EngineError):
+    """Le moteur n'est pas joignable, ou n'a pas repondu a temps."""
+
+
+def read_ir(directory):
+    """Contenu des fichiers d'un reseau IR, prets a partir vers le moteur."""
+    tensors = {}
+    for name in IR_FILES:
+        path = os.path.join(directory, name)
+        if not os.path.isfile(path):
+            raise FileNotFoundError(path)
+        with open(path, "rb") as handle:
+            tensors[name.split(".")[1]] = np.frombuffer(handle.read(), dtype=np.uint8)
+    return tensors
+
+
+class Model:
+    """Un reseau compile et charge sur un peripherique par le moteur."""
+
+    def __init__(self, engine, summary):
+        self._engine = engine
+        self.summary = summary
+        self.key = summary["key"]
+        self.inputs = {item["name"]: item["shape"] for item in summary["inputs"]}
+        self.outputs = {item["name"]: item["shape"] for item in summary["outputs"]}
+        self.load_ms = summary.get("load_ms")
+
+    def _feed(self, inputs):
+        missing = [name for name in self.inputs if name not in inputs]
+        if missing:
+            raise ValueError("entree(s) manquante(s) : %s" % ", ".join(missing))
+        return {name: np.asarray(inputs[name]) for name in self.inputs}
+
+    def start(self, inputs, request=0):
+        """Lance une inference sans attendre son resultat ; renvoie le numero de requete."""
+        self._engine.call("infer", tensors=self._feed(inputs), key=self.key, request=request, wait=False)
+        return request
+
+    def wait(self, request=0):
+        """Attend la fin d'une requete lancee par start ; renvoie (sorties, duree en ms)."""
+        payload, outputs = self._engine.call("wait", key=self.key, request=request)
+        return outputs, payload["ms"]
+
+    def infer(self, inputs):
+        """Inference bloquante ; renvoie (sorties, duree en ms)."""
+        payload, outputs = self._engine.call("infer", tensors=self._feed(inputs), key=self.key)
+        return outputs, payload["ms"]
+
+    __call__ = infer
+
+    def bench(self, runs=50, warmup=5, pipeline=1):
+        """Mesure cote moteur, avec des entrees aleatoires : pas de transfert vers Windows."""
+        return self._engine.call("bench", key=self.key, runs=runs, warmup=warmup, pipeline=pipeline)[0]
+
+    def unload(self):
+        if self.key in self._engine.loaded:
+            self._engine.call("unload", key=self.key)
+            self._engine.loaded.discard(self.key)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.unload()
+
+
+class Engine:
+    """Le moteur : relais USB + conteneur + echange de messages. A utiliser avec `with`.
+
+    Sans cle branchee, le moteur fonctionne quand meme sur son peripherique CPU : pratique
+    pour verifier un modele.
+
+    recover : ramene la cle au bootloader si son firmware tourne encore (defaut).
+    """
+
+    def __init__(self, image=ENGINE_IMAGE, device="MYRIAD", relay_port=0, verbose=False, recover=True):
+        self.image, self.device = image, device
+        self._relay_port, self._verbose, self._recover = relay_port, verbose, recover
+        self._name = "ncs1-engine-%d" % os.getpid()
+        self.relay = self._process = self._channel = None
+        self._lock = threading.Lock()
+        self.loaded = set()
+        self.build = self.devices_seen = None
+        self._counter = 0
+
+    def start(self):
+        if self._recover and self.device.upper().startswith("MYRIAD"):
+            # Le moteur ne prend qu'une cle en etat bootloader ; une cle laissee en etat firmware
+            # par une seance precedente doit donc etre ramenee.
+            xlink.ensure_bootloader()
+        self.relay = Relay(port=self._relay_port).start()
+        command = ["docker", "run", "--rm", "--name", self._name, "-p", "127.0.0.1::%d" % ENGINE_PORT,
+                   "-e", "NCSD_PORT=%d" % self.relay.port]
+        if self._verbose:
+            command += ["-e", "NCSD_DEBUG=1", "-e", "NCSD_TRACE=1"]
+        command += [self.image]
+        log.debug("lancement : %s", " ".join(command))
+        try:
+            self._process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                             stderr=subprocess.PIPE)
+        except OSError as error:
+            self.close()
+            raise EngineClosed("lancement de Docker impossible : %s" % error)
+        threading.Thread(target=self._drain, args=(self._process,), daemon=True).start()
+        self._channel, hello = self._join()
+        self.build, self.devices_seen = hello["build"], hello["devices"]
+        return self
+
+    def __enter__(self):
+        return self.start()
+
+    def __exit__(self, *exc):
+        self.close()
+
+    def _join(self):
+        """Attend que Docker publie le port du moteur et que celui-ci reponde a la poignee de main."""
+        deadline = time.monotonic() + START_TIMEOUT_S
+        while self._process.poll() is None:
+            channel = None
+            try:
+                published = subprocess.run(["docker", "port", self._name, "%d/tcp" % ENGINE_PORT],
+                                           capture_output=True, text=True, timeout=20).stdout.strip()
+                host, port = published.splitlines()[0].rsplit(":", 1)
+                channel = rpc.connect(host, int(port), timeout=max(1.0, deadline - time.monotonic()))
+                channel.send({"op": "hello", "id": 0})
+                payload, _ = channel.receive(max(1.0, deadline - time.monotonic()))
+                if not payload.get("ok"):
+                    raise EngineError(payload.get("error") or "erreur inconnue du moteur")
+                return channel, payload
+            except (rpc.Disconnected, OSError, ValueError, IndexError, socket.timeout,
+                    subprocess.SubprocessError):
+                if channel is not None:
+                    channel.close()  # le moteur n'est pas encore pret : on ressaye
+                if time.monotonic() >= deadline:
+                    break
+                time.sleep(0.25)
+        raise EngineClosed("le moteur n'a pas repondu : Docker Desktop est-il lance, l'image %s "
+                           "construite ?" % self.image)
+
+    def close(self):
+        if self._channel is not None:
+            try:
+                self._channel.send({"op": "shutdown", "id": 0})
+            except OSError:
+                pass  # deja parti
+            self._channel.close()
+            self._channel = None
+        process, self._process = self._process, None
+        if process is not None:
+            try:
+                process.wait(timeout=20)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=10)
+            finally:
+                if process.stderr is not None:
+                    process.stderr.close()
+        if self.relay is not None:
+            self.relay.stop()
+            self.relay = None
+        self.loaded.clear()
+
+    def _drain(self, process):
+        for line in process.stderr:
+            text = line.decode("utf-8", "replace").rstrip()
+            if self._verbose or any(word in text for word in ("rror", "ailed", "[moteur")):
+                log.info("[conteneur] %s", text)
+
+    def call(self, op, tensors=None, **params):
+        """Envoie une requete au moteur ; renvoie (json de reponse, tenseurs de sortie)."""
+        self._counter += 1
+        params["op"], params["id"] = op, self._counter
+        with self._lock:
+            if self._channel is None:
+                raise EngineClosed("moteur arrete")
+            try:
+                self._channel.send(params, tensors)
+                payload, outputs = self._channel.receive(CALL_TIMEOUT_S)
+            except (rpc.Disconnected, OSError, socket.timeout, ValueError) as error:
+                raise EngineClosed("lien avec le moteur coupe : %s" % error)
+        if not payload.get("ok"):
+            raise EngineError(payload.get("error") or "erreur inconnue du moteur")
+        return payload, outputs
+
+    def devices(self):
+        """Peripheriques que le moteur voit, avec leurs caracteristiques."""
+        return self.call("devices")[0]
+
+    def load(self, directory, precision=None, config=None, requests=1, key=None, device=None):
+        """Compile et charge un reseau IR sur le peripherique (dossier contenant net.xml et net.bin).
+
+        precision : format des entrees et sorties echangees avec le moteur ; par defaut FP16
+        sur la cle (elle calcule en FP16) et FP32 ailleurs.
+        """
+        key = key or os.path.basename(os.path.normpath(os.path.abspath(directory)))
+        try:
+            payload, _ = self.call("load", tensors=read_ir(directory), device=device or self.device,
+                                   precision=precision, config=config or {}, requests=requests, key=key)
+        except EngineError as error:
+            if "yriad" in str(error):  # le moteur n'a pas pu demarrer la cle
+                raise EngineError("%s\nDebrancher et rebrancher la cle, puis relancer." % error)
+            raise
+        self.loaded.add(key)
+        return Model(self, payload)

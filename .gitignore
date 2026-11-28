@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.pyc
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+
+# Le firmware Myriad 2 est un binaire d'Intel : il n'est pas redistribue ici.
+# « python -m ncs1 build » l'extrait de l'image Docker officielle.
+ncs1/firmware/*.mvcmd
+
+# Modeles et reseaux traduits
+*.onnx
+*.pth
+*.pt
+net.xml
+net.bin

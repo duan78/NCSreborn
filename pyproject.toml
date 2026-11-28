@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ncs1"
+version = "0.1.0"
+description = "Intel Neural Compute Stick 1 (Myriad 2) sur Windows : moteur, conversion de modeles et outils, sans privilege administrateur"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["numpy"]
+keywords = ["intel", "movidius", "myriad", "neural-compute-stick", "ncs", "openvino", "onnx", "edge-ai"]
+
+[project.optional-dependencies]
+# traduction des modeles ONNX, et comparaison avec onnxruntime
+convert = ["onnx", "onnxruntime"]
+
+[project.scripts]
+ncs1 = "ncs1.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/duan78/NCSreborn"
+
+[tool.setuptools]
+packages = ["ncs1"]
+
+[tool.setuptools.package-data]
+ncs1 = ["data/*.txt", "docker/*"]
