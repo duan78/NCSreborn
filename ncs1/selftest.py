@@ -229,6 +229,24 @@ def _():
     return [node("MatMul", ["x", "w"], ["y"])], [tensor("w", image((8, 4)))], {"x": image((3, 8))}
 
 
+@case("matmul_batch_computed")
+def _():
+    # l'attention d'un transformeur : deux tenseurs calcules, par lots [B, N, K] par [B, K, M]
+    return [node("MatMul", ["q", "k"], ["s"])], [], {"q": image((6, 16, 48)), "k": image((6, 48, 16))}
+
+
+@case("matmul_attention")
+def _():
+    # scores d'attention : la transposition d'un tenseur calcule, puis le produit
+    return [node("Transpose", ["k"], ["kt"], perm=[0, 2, 1]), node("MatMul", ["q", "kt"], ["s"])], [], \
+        {"q": image((6, 16, 48)), "k": image((6, 16, 48))}
+
+
+@case("softmax_rang3")
+def _():
+    return [node("Softmax", ["s"], ["p"], axis=-1)], [], {"s": image((6, 16, 16))}
+
+
 @case("reshape_dynamic")
 def _():
     return [node("Shape", ["x"], ["s"]), node("Gather", ["s", "i0"], ["n"], axis=0), node("Gather", ["s", "i1"], ["c"], axis=0),

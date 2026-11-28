@@ -963,8 +963,20 @@ class Converter:
             self.linear(node, left, weights.reshape(-1, 1) if single else weights, None)
             if single:
                 self.reshape(node, node.output[0], self.shape(left)[:-1])
+        elif left not in self.constants and right not in self.constants:
+            self.product(node, left, right)
         else:
             raise Unsupported("MatMul dont les poids ne sont pas le second membre (noeud « %s »)" % node.name)
+
+    def product(self, node, left, right):
+        """Produit de deux tenseurs calcules, par lots : [B, N, K] par [B, K, M]. C'est l'attention d'un transformeur
+        (questions par cles, poids par valeurs), mesure exact sur la cle. Le greffon Myriad refuse qu'un des deux tenseurs
+        diffuse une dimension de lot (« Input Y has unexpected layout CHW ») : deux rangs 3, de meme lot."""
+        a, b = self.shape(left), self.shape(right)
+        if len(a) != 3 or len(b) != 3 or a[0] != b[0] or a[2] != b[1]:
+            raise Unsupported("produit de deux tenseurs calcules de formes %s et %s : il faut deux rangs 3 de meme lot "
+                              "(noeud « %s »)" % (a, b, node.name))
+        self.emit(node, "MatMul", [left, right], [a[0], a[1], b[2]], {"transpose_a": "false", "transpose_b": "false"})
 
     def linear(self, node, x_name, weights, bias, transpose=False):
         """[.., K] x [K, M], l'eventuel biais ajoute, le resultat remis dans la forme d'entree etendue."""

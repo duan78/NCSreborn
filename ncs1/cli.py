@@ -11,6 +11,7 @@
   classify  IMAGE [--model M]   demonstration : classe une photo avec un modele ImageNet
   detect    [IMAGE...]          demonstration : detecte des objets (YOLOv8n), sur des images ou un flux
   faces     [IMAGE...]          demonstration : detecte des visages (YuNet), sur des images ou un flux
+  llm       [MODELE] [DEBUT]    demonstration : un modele de langage (llama2.c) ecrit la suite d'un texte
 
 La conversion et la verification demandent le paquet onnx (et onnxruntime pour la
 comparaison) ; le reste n'a besoin que de numpy et de Docker Desktop.
@@ -20,6 +21,7 @@ import argparse
 import logging
 import os
 import subprocess
+import sys
 import tempfile
 
 import numpy as np
@@ -301,10 +303,64 @@ def command_faces(args):
         return apps.run(engine.load(converted.directory), apps.Detector("visages", (width, height)), args)
 
 
+def _bilan_langage(modele):
+    dernier = modele.last
+    print("\n  [%d jetons en %.1f s : %.1f jetons/s, %.0f ms par pas cote moteur%s]" % (
+        dernier["tokens"], dernier["seconds"], dernier["tok_s"], dernier["ms"],
+        ", termine par le modele" if dernier["finished"] else ""), flush=True)
+
+
+def command_llm(args):
+    _prepare(args)
+    from . import llm
+    for flux in (sys.stdout, sys.stderr):
+        flux.reconfigure(encoding="utf-8", errors="replace")     # le texte du modele peut avoir des accents
+    cible = args.model
+    if args.output:
+        dossier = llm.export(cible, args.output, args.context)
+    elif os.path.isdir(cible) and os.path.isfile(os.path.join(cible, "llm.json")):
+        dossier = cible                                      # deja traduit : son llm.json dit le point de controle
+    else:
+        if cible == "tinystories15m":
+            cible = llm.fetch(*llm.TINYSTORIES, os.path.join(CACHE, "stories15M.bin"))
+        dossier = os.path.join(CACHE, "langage", "%s-%d" % (os.path.splitext(os.path.basename(cible))[0], args.context))
+        if not os.path.isfile(os.path.join(dossier, "llm.json")):
+            llm.export(cible, dossier, args.context)
+    tokenizer = args.tokenizer or llm.fetch(*llm.TOKENIZER, os.path.join(CACHE, "tokenizer.bin"))
+
+    def afficher(piece):
+        print(piece, end="", flush=True)
+
+    with _start(args) as engine:
+        modele = llm.LLM(engine, dossier, tokenizer=tokenizer)
+        print("# %s : %d couches, contexte de %d jetons, charge en %.1f s" % (
+            os.path.basename(dossier), modele.cfg["n_layers"], modele.context, modele.model.load_ms / 1000), flush=True)
+        if args.prompt:
+            debut = " ".join(args.prompt).replace("\\n", "\n")         # \n dans un argument : un saut de ligne
+            print(debut, end="", flush=True)
+            modele.generate(debut, args.tokens, args.temperature, args.seed, stream=afficher)
+            _bilan_langage(modele)
+            return 0
+        print("# tapez le debut d'un texte (une ligne vide sort ; \\n fait un saut de ligne) ; temperature %g, %d jetons au plus"
+              % (args.temperature, args.tokens))
+        while True:
+            try:
+                ligne = input("> ").strip()
+            except (EOFError, KeyboardInterrupt):
+                break
+            if not ligne:
+                break
+            ligne = ligne.replace("\\n", "\n")
+            print(ligne, end="", flush=True)
+            modele.generate(ligne, args.tokens, args.temperature, None if args.temperature > 0 else args.seed, stream=afficher)
+            _bilan_langage(modele)
+        return 0
+
+
 COMMANDS = {"status": command_status, "reset": command_reset, "devices": command_devices, "build": command_build,
             "inspect": command_inspect, "convert": command_convert, "check": command_check, "bench": command_bench,
             "run": command_run, "classify": command_classify, "selftest": command_selftest,
-            "detect": command_detect, "faces": command_faces}
+            "detect": command_detect, "faces": command_faces, "llm": command_llm}
 
 
 def main(argv=None):
@@ -353,6 +409,17 @@ def main(argv=None):
         command.add_argument("--show", action="store_true", help="afficher les images dans une fenetre (Echap ferme)")
     sub.add_parser("selftest", help="batterie d'operations, onnxruntime contre le moteur").add_argument(
         "--filter", default="", help="ne lancer que les cas dont le nom contient ce texte")
+    langage = sub.add_parser("llm", help="fait ecrire un modele de langage (point de controle llama2.c) sur la cle")
+    langage.add_argument("model", nargs="?", default="tinystories15m",
+                         help="point de controle llama2.c (stories15M.bin) ou dossier deja traduit ; par defaut, "
+                              "TinyStories-15M, rapports une fois")
+    langage.add_argument("prompt", nargs="*", help="le debut du texte ; rien pour une session")
+    langage.add_argument("--tokenizer", help="tokenizer.bin de llama2.c (par defaut : rapports une fois)")
+    langage.add_argument("--context", type=int, default=64, help="jetons de contexte du reseau traduit (defaut : 64 ; 256 au plus)")
+    langage.add_argument("--tokens", type=int, default=80, help="le plus de jetons ecrits apres le debut")
+    langage.add_argument("--temperature", type=float, default=0.0, help="0 : toujours la meme suite ; essayer 0.8")
+    langage.add_argument("--seed", type=int, default=0, help="grain du tirage a temperature superieure a 0")
+    langage.add_argument("--output", help="dossier du reseau traduit (traduit de nouveau)")
     for command in sub.choices.values():
         command.add_argument("-v", "--verbose", action="store_true", help="journal detaille")
         command.add_argument("--device", default="MYRIAD", choices=["MYRIAD", "CPU"], help="peripherique du moteur (defaut : la cle)")

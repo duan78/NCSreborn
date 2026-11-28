@@ -10,8 +10,11 @@ models work as they are. Verified on real hardware on 28 November 2026: a 59-cas
 self-test, 12 torchvision ImageNet models, one segmentation model, a face detector and
 YOLOv8n give the same results as onnxruntime. Speed on the key: face detection 20 images/s
 (YuNet), object detection 10 images/s (YOLOv8n, 224×224), classification 29 images/s
-(MobileNet v3 small). Requirements: Windows 10 or 11, Docker Desktop, Python 3.10 or
-later with numpy. The full documentation below is in French.
+(MobileNet v3 small). A language model too: a llama2.c checkpoint (TinyStories-15M, or one
+trained on a corpus of your own) writes text on the key at 15 tokens per second, its
+conversation memory kept on the PC — transformers, once the network is written the way the
+key's plugin computes them right. Requirements: Windows 10 or 11, Docker Desktop, Python 3.10
+or later with numpy. The full documentation below is in French.
 
 ```
 git clone https://github.com/duan78/NCSreborn.git
@@ -21,6 +24,7 @@ py -3.12 -m ncs1 build       # once: builds the engine image (about 1.5 GB to do
 py -3.12 -m ncs1 status      # the key must show "en etat bootloader"
 py -3.12 -m ncs1 selftest
 py -3.12 -m ncs1 faces photo.jpg       # face detection, on the key
+py -3.12 -m ncs1 llm "Once upon a time"    # TinyStories-15M writes a story, on the key
 ```
 
 ---
@@ -61,12 +65,16 @@ tout ce qui subsiste officiellement.
   (`ncs1/client.py`) le pilote depuis Python et échange des tableaux numpy.
 - **Le convertisseur** (`ncs1/onnx_to_ir.py`) traduit un modèle ONNX actuel au format compris
   par cette génération de moteur.
+- **Le modèle de langage** (`ncs1/llm.py`) fait écrire un point de contrôle llama2.c
+  (TinyStories, ou un modèle entraîné sur un corpus à soi) : la clé calcule un pas de décodage
+  à coût constant, l'ordinateur garde l'encodage, le classifieur et la mémoire de la conversation.
 
 Les protocoles détaillés (USB, XLink, relais, échange avec le moteur) sont décrits dans
 [`docs/protocoles.md`](docs/protocoles.md) ; les comportements du moteur de 2020.3 et leurs
 parades, dans [`docs/moteur-2020.3.md`](docs/moteur-2020.3.md) ; les modèles utiles (visages,
 objets), ce qu'ils coûtent sur la clé et comment s'en servir, dans
-[`docs/modeles.md`](docs/modeles.md).
+[`docs/modeles.md`](docs/modeles.md) ; le modèle de langage, dans
+[`docs/langage.md`](docs/langage.md).
 
 ## Ce qui a été vérifié sur la clé
 
@@ -75,7 +83,7 @@ Tout ce qui suit a été exécuté sur la clé, par ce paquet, le 28 novembre 20
 | Vérification | Résultat |
 |---|---|
 | démarrage de la clé par le moteur (firmware envoyé à travers relais et passerelle) | oui, à chaque session ; premier réseau chargé en 1,5 à 2 s |
-| `ncs1 selftest` : 59 petits modèles, onnxruntime contre la clé | 56 exacts (écart au plus 0,12 % du maximum), 3 refus attendus, 0 échec |
+| `ncs1 selftest` : 62 petits modèles, onnxruntime contre la clé | 59 exacts (écart au plus 0,12 % du maximum), 3 refus attendus, 0 échec |
 | 12 réseaux ImageNet de torchvision, sur une photo et sur un bruit | même classe n°1 que onnxruntime à chaque fois, cosinus des logits ≥ 0,9998 |
 | segmentation LR-ASPP MobileNet v3 (320×320) | même étiquette qu'onnxruntime sur 98,8 % des pixels |
 | détection de visages YuNet, de 320×256 à 640×640 | visages identiques à onnxruntime ; décodage identique à `FaceDetectorYN` d'OpenCV |
@@ -83,6 +91,7 @@ Tout ce qui suit a été exécuté sur la clé, par ce paquet, le 28 novembre 20
 | 40 chargements et déchargements dans une même session | aucun effet secondaire |
 | deux modèles chargés ensemble | tous deux exacts, y compris après déchargement de l'un |
 | commandes `status`, `check`, `bench`, `run`, `classify`, `detect`, `faces`, en sessions successives | toutes conformes ; la clé revient au bootloader après chaque session |
+| `ncs1 llm` : TinyStories-15M (6 couches), un pas de décodage sur la clé, mémoire de la conversation sur l'ordinateur | conforme à onnxruntime à 0,16 % ; 50 jetons gloutons sur 50 identiques au modèle en flottant ; 15 jetons/s |
 
 Débits mesurés sur la clé (inférence seule, côté moteur ; l'aller-retour depuis Windows
 ajoute environ 1 ms) :
@@ -159,6 +168,7 @@ manque).
 | `ncs1 faces [IMAGE...]` | démo : visages et points (YuNet), sur des images, la caméra ou un flux |
 | `ncs1 detect [IMAGE...]` | démo : objets (YOLOv8n, 80 classes), sur des images, la caméra ou un flux |
 | `ncs1 selftest` | batterie d'opérations, onnxruntime contre le moteur |
+| `ncs1 llm [MODÈLE] [DÉBUT]` | démo : un modèle de langage (llama2.c) écrit la suite d'un texte |
 | `ncs1 reset` | ramène la clé au bootloader |
 | `ncs1 build` | construit l'image Docker du moteur |
 
@@ -215,6 +225,38 @@ dynamiques. Quand un modèle ne tient pas entier sur la clé, `infer()` exécute
 sur l'ordinateur, avec onnxruntime, et rend les sorties du modèle entier : `ms` ne mesure
 alors que la clé.
 
+## Un modèle de langage sur la clé
+
+Un point de contrôle au format llama2.c — TinyStories de karpathy, ou un modèle de 15 M de
+paramètres entraîné sur un corpus à soi (l'outillage de
+[CoralTPU-Reborn](https://github.com/duan78/CoralTPU-Reborn) en produit, sur un processeur) —
+écrit la suite d'un texte :
+
+```
+py -3.12 -m ncs1 llm "Once upon a time, there was a dragon"     TinyStories-15M, rapporté une fois (61 Mo)
+py -3.12 -m ncs1 llm mon-modele.bin "Le début du texte" --tokenizer tokenizer.bin
+py -3.12 -m ncs1 llm                                             une session : un début par ligne
+```
+
+```
+> Once upon a time, there was a dragon. The dragon was big and green. He lived in a cave on a mountain. One day, the dragon was very hungry.
+He wanted to eat something yummy. So, he went to the forest to find some food.
+  [54 jetons en 4,0 s : 15 jetons/s, 52 ms par pas côté moteur]
+```
+
+**Comment.** La clé calcule un pas de décodage à coût constant. L'encodage des jetons et le
+classifieur, les deux tables de 32 000 lignes, restent sur l'ordinateur ; la mémoire de la
+conversation aussi : à chaque jeton, le réseau reçoit les clés et les valeurs de chaque couche
+et rend celles du jeton courant. Sans cette mémoire portée par l'ordinateur, chaque jeton
+devrait repasser tout le préfixe : 0,25 s par passe à 16 jetons de contexte, 0,93 s à 64, 3,6 s
+à 256 — un peu plus d'un jeton par seconde. Avec, 52 ms par jeton, quel que soit le contexte.
+
+Ce qui le rend possible : le greffon Myriad du moteur 2020.3 sait multiplier deux tenseurs
+calculés par lots (les questions par les clés, les poids par les valeurs), dès qu'on lui
+présente deux rangs 3 de même lot ; le convertisseur le traduit désormais, et trois cas
+d'auto-test le vérifient. Les mesures, la méthode et les limites :
+[`docs/langage.md`](docs/langage.md).
+
 ## Modèles pris en charge
 
 Tout modèle **ONNX** (opset 10 ou plus) à formes fixes — ou dont on fixe la forme — construit
@@ -227,6 +269,8 @@ de détection et de pose :
   **Sigmoid**, **Tanh**, **ELU**, **Sqrt**, **Exp**, **Log** ;
 - **Add**, **Sub**, **Mul**, **Div**, **Sum**, **Mean**, **Gemm**, **MatMul**, **Concat**,
   **Split**, **Softmax**, **Flatten**, **Reshape**, **Transpose**, **Squeeze**, **Unsqueeze** ;
+- **MatMul** de deux tenseurs calculés, par lots : `[B, N, K]` par `[B, K, M]`, les deux de même
+  lot — l'attention d'un transformeur ;
 - **BatchNormalization** (fondue dans les poids de la convolution qui la précède) ;
 - **Pad** (zéros) et **Slice**/**Gather** à paramètres constants, **ReduceMean/Max/Min/Sum**,
   **Tile**, **Upsample**, **Resize** : plus proche voisin avec toute règle d'arrondi, linéaire
@@ -265,8 +309,8 @@ passage.
   fois plus grosse : un réseau est limité par son nombre de couches au moins autant que par
   ses calculs. Peu de couches, denses, et une résolution modérée (voir
   [`docs/modeles.md`](docs/modeles.md)).
-- **Non prises en charge** : ce qui est refusé au cœur d'un réseau — l'attention et les
-  transformeurs, les déconvolutions, les formes qui restent dynamiques ; la normalisation de
+- **Non prises en charge** : ce qui est refusé au cœur d'un réseau — les déconvolutions, les
+  formes qui restent dynamiques ; la normalisation de
   réponse locale (`LRN`, rare aujourd'hui : AlexNet, GoogLeNet d'origine), que la clé calcule
   faux ; le `Resize` linéaire anticrénelé en rétrécissement (PyTorch et onnxruntime n'en
   donnent pas la même valeur, la conversion refuse plutôt que de choisir).
@@ -276,6 +320,11 @@ passage.
   `ncs1 bench` donne les durées globales.
 - **La mémoire de la clé limite la taille des réseaux.** ResNet-50 (25 millions de
   paramètres) y tient ; rien de plus gros n'a été essayé.
+- **Le modèle de langage reste petit et lent.** 15 jetons par seconde pour 15 M de paramètres,
+  sur un modèle qui prolonge un texte sans conversationner ; une seule requête à la fois. Le
+  greffon Myriad refuse qu'un des deux membres d'un produit par lots diffuse sa dimension de
+  lot, ce qui interdit certains raccourcis d'écriture ; le pas de décodage n'accepte pas les
+  têtes de mémoire groupées (TinyStories-260K).
 - **Un processeur de PC récent la bat largement.** Sur la machine qui a servi à ces essais,
   onnxruntime exécute YuNet en 6 à 8 ms, contre 47 ms sur la clé. L'intérêt de la clé est
   ailleurs : un coprocesseur USB (10 W au plus, d'après son descripteur) qui calcule à part,
@@ -324,12 +373,14 @@ passage.
 | `ncs1/vision.py` | décodages et dessin sur l'ordinateur : suppression de doublons, YuNet, YOLO |
 | `ncs1/apps.py` | les démonstrations `detect` et `faces`, sur images ou en flux |
 | `ncs1/selftest.py` | batterie d'opérations, onnxruntime contre le moteur |
+| `ncs1/llm.py` | modèle de langage : lecture d'un point de contrôle llama2.c, vocabulaire, réseau d'un pas de décodage écrit en ONNX, génération |
 | `ncs1/cli.py`, `ncs1/__main__.py` | la ligne de commande |
 | `ncs1/docker/` | image du moteur : `Dockerfile`, passerelle `libusb_relay.c`, serveur `ncs_server.py` |
 | `ncs1/firmware/usb-ma2450.mvcmd` | le firmware Myriad 2 de la clé (1,8 Mo), binaire d'Intel pris dans l'image officielle 2020.3.2 |
 | `ncs1/data/imagenet_classes.txt` | noms des classes ImageNet, pour la démonstration |
 | `ncs1/data/coco_classes.txt` | noms des 80 classes de `detect` |
 | `docs/modeles.md` | les modèles utiles, ce qu'ils coûtent sur la clé, comment s'en servir |
+| `docs/langage.md` | le modèle de langage : le pas de décodage, la mémoire portée par l'ordinateur, les mesures, les limites |
 | `docs/protocoles.md` | USB, XLink, relais, échange avec le moteur |
 | `docs/moteur-2020.3.md` | comportements du moteur, parades, méthode de vérification |
 

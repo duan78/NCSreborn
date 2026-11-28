@@ -10,7 +10,8 @@ qui est encore disponible, et sans privilege administrateur :
   * client   : pilote le moteur dans un conteneur Docker et recupere les resultats ;
   * xlink    : dialogue direct avec le firmware (sonde, redemarrage) ;
   * device   : etat et caracteristiques de la cle, demarrage du firmware ;
-  * convert  : traduit un modele ONNX actuel au format compris par cette generation de moteur.
+  * convert  : traduit un modele ONNX actuel au format compris par cette generation de moteur ;
+  * llm      : un modele de langage (point de controle llama2.c) ecrit du texte sur la cle.
 
     from ncs1 import Engine, convert
 
@@ -19,13 +20,13 @@ qui est encore disponible, et sans privilege administrateur :
         model = engine.load("resnet50")
         outputs, ms = model.infer({"input": image})  # tableaux numpy en entree et en sortie
 
-En ligne de commande :  python -m ncs1 --help
+En ligne de commande :  python -m ncs1 --help      python -m ncs1 llm "Once upon a time"
 """
 
 from . import device, xlink  # noqa: F401  (imports explicites : interface publique)
 from .client import Engine, EngineClosed, EngineError, Model  # noqa: F401
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 __all__ = ["Engine", "EngineClosed", "EngineError", "Model", "device", "xlink", "convert", "inspect",
            "__version__"]

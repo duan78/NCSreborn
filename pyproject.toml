@@ -4,15 +4,17 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ncs1"
-version = "0.1.0"
-description = "Intel Neural Compute Stick 1 (Myriad 2) sur Windows : moteur, conversion de modeles et outils, sans privilege administrateur"
+version = "0.2.0"
+description = "Intel Neural Compute Stick 1 (Myriad 2) sur Windows : moteur, conversion de modeles, vision et modele de langage, sans privilege administrateur"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = ["numpy"]
-keywords = ["intel", "movidius", "myriad", "neural-compute-stick", "ncs", "openvino", "onnx", "edge-ai"]
+keywords = ["intel", "movidius", "myriad", "neural-compute-stick", "ncs", "openvino", "onnx", "edge-ai", "llm", "llama2",
+            "tiny-language-model"]
 
 [project.optional-dependencies]
-# traduction des modeles ONNX, comparaison avec onnxruntime, et post-traitement sur l'ordinateur
+# traduction des modeles ONNX (vision, et le pas de decodage d'un modele de langage), comparaison avec onnxruntime,
+# et post-traitement sur l'ordinateur
 convert = ["onnx", "onnxruntime"]
 # demonstrations detect et faces : lecture de la camera et dessin
 demo = ["opencv-python"]
