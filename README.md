@@ -386,3 +386,11 @@ passage.
 
 Sources officielles dont tout est tiré : image Docker `openvino/ubuntu18_runtime:2020.3.2`
 (moteur, plugin, firmware) ; protocoles USB et XLink dans les sources d'OpenVINO 2020.3.2.
+
+## Licence
+
+Le code de ce dépôt est sous licence MIT (voir [LICENSE](LICENSE)). Le firmware de la clé,
+`ncs1/firmware/usb-ma2450.mvcmd`, ne l'est pas : c'est un binaire d'Intel, distribué ici tel
+qu'il se trouve dans l'image Docker officielle `openvino/ubuntu18_runtime:2020.3.2`, et il garde
+ses droits propres. Les modèles que les commandes rapportent ou exportent gardent aussi leurs
+licences (YuNet : MIT ; les poids de YOLOv8 : AGPL-3.0).
