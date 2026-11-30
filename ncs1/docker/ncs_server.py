@@ -5,7 +5,7 @@ Le moteur attend les requetes du client Windows sur une prise TCP (ncs_rpc.py) ;
 part sur la sortie d'erreur. L'USB passe par la passerelle libusb chargee par LD_PRELOAD,
 qui parle au relais qui tourne sur Windows.
 
-Operations : hello, devices, load, infer, wait, bench, unload, shutdown.
+Operations : hello, devices, load, infer, wait, bench, ping, unload, shutdown.
 """
 
 import os
@@ -27,7 +27,7 @@ MODELS_DIR = "/tmp/ncs1/models"  # les fichiers envoyes par le client y sont ecr
 TRACE = os.environ.get("NCSD_TRACE") == "1"  # contenu des entrees et sorties dans le journal
 PRECISIONS = {"FP16": np.float16, "FP32": np.float32, "FP64": np.float64, "I8": np.int8, "I16": np.int16,
               "I32": np.int32, "I64": np.int64, "U8": np.uint8, "U16": np.uint16, "BOOL": np.bool_}
-TRACE = os.environ.get("NCSD_TRACE") == "1"  # contenu des entrees et sorties dans le journal
+TIMING = os.environ.get("NCSD_TIMING") == "1"  # d'ou vient le temps d'une inference, dans le journal
 DEVICE_METRICS = ("FULL_DEVICE_NAME", "SUPPORTED_METRICS", "SUPPORTED_CONFIG_KEYS",
                   "OPTIMIZATION_CAPABILITIES", "RANGE_FOR_ASYNC_INFER_REQUESTS")
 
@@ -81,6 +81,7 @@ class Model:
         self.dtypes = dict((name, PRECISIONS[network.inputs[name].precision]) for name in self.input_names)
         self.output_dtypes = dict((name, PRECISIONS[network.outputs[name].precision]) for name in self.output_names)
         self.started = {}  # indice de requete -> instant de depart, pour les inferences asynchrones
+        self.buffers = {}  # entrees gardees d'une inference a la suivante, quand elles sont donnees par lignes (rows)
 
     def summary(self):
         return {"key": self.key, "inputs": [describe(self.network.inputs[n]) for n in self.input_names],
@@ -174,18 +175,38 @@ def op_unload(core, models, params, tensors):
     return {}, {}
 
 
-def feed_of(model, tensors):
-    missing = [name for name in model.input_names if name not in tensors]
+def feed_of(model, tensors, rows=None, keep=()):
+    """Les entrees d'une requete, pretes pour le moteur.
+
+    Le serveur garde chaque entree d'un reseau d'une inference a la suivante (son tampon). Une entree peut etre
+    donnee en entier ; par une seule de ses lignes, rows : {entree : position}, le long de l'axe 1 ; ou pas du
+    tout, si elle est dans keep : elle reste telle quelle. C'est la memoire d'un modele de langage (ncs1.llm) :
+    442 Ko par pas deviennent 7 Ko sur le fil de Windows au conteneur.
+    """
+    rows = rows or {}
+    missing = [name for name in model.input_names if name not in tensors and name not in rows and name not in keep]
     if missing:
         raise ValueError("entrees manquantes : %s" % ", ".join(missing))
     feed = {}
     for name in model.input_names:
-        value = np.ascontiguousarray(tensors[name])
+        value = np.asarray(tensors[name]) if name in tensors else None
         expected = tuple(model.network.inputs[name].shape)
-        if tuple(value.shape) != expected:
-            raise ValueError("entree %s : forme %s, attendue %s" % (name, tuple(value.shape), expected))
-        # La cle attend ses entrees en FP16 : c'est ici qu'on les convertit.
-        feed[name] = as_blob(tensors[name], model.dtypes[name], model.requests[0].inputs[name].dtype)
+        buffer = model.buffers.get(name)
+        if buffer is None or buffer.shape != expected:
+            buffer = model.buffers[name] = np.zeros(expected, model.dtypes[name])
+        if name in rows:
+            position = int(rows[name])
+            line = (expected[0], 1, expected[2])
+            if value is None or value.shape != line or not 0 <= position < expected[1]:
+                raise ValueError("entree %s : ligne de forme %s attendue, pour une position de 0 a %d ; donne : %s" % (
+                    name, list(line), expected[1] - 1, None if value is None else list(value.shape)))
+            buffer[:, position:position + 1] = value
+        elif name in tensors:
+            if tuple(value.shape) != expected:
+                raise ValueError("entree %s : forme %s, attendue %s" % (name, tuple(value.shape), expected))
+            buffer[:] = value
+        # La cle attend ses entrees en FP16 : le tampon en est deja, l'affectation ci-dessus a converti.
+        feed[name] = as_blob(buffer, model.dtypes[name], model.requests[0].inputs[name].dtype)
     return feed
 
 
@@ -206,12 +227,16 @@ def trace(tag, arrays):
             values.min(), values.max(), 100.0 * (values == 0).mean())
 
 
-def collect(model, index):
-    """Attend la fin d'une requete ; renvoie (sorties, duree en ms)."""
+def collect(model, index, marks=None):
+    """Attend la fin d'une requete ; renvoie (sorties, duree en ms). marks (NCSD_TIMING) : instants de l'attente et des sorties."""
     request = model.requests[index]
     request.wait()
+    if marks is not None:
+        marks.append(time.perf_counter())
     elapsed = (time.perf_counter() - model.started.pop(index, time.perf_counter())) * 1000
     outputs = outputs_of(model, request)
+    if marks is not None:
+        marks.append(time.perf_counter())
     if TRACE:
         trace("sortie", outputs)
     return outputs, elapsed
@@ -220,16 +245,21 @@ def collect(model, index):
 def op_infer(core, models, params, tensors):
     model = models[params["key"]]
     index = int(params.get("request", 0))
-    feed = feed_of(model, tensors)
+    marks = [time.perf_counter()]  # NCSD_TIMING : preparation, lancement, attente, sorties
+    feed = feed_of(model, tensors, params.get("rows"), params.get("keep") or ())
+    marks.append(time.perf_counter())
     if TRACE:
         trace("entree", feed)
         log("format du bloc d'entree : %s", ", ".join("%s %s" % (name, model.requests[0].inputs[name].dtype)
                                                      for name in model.input_names))
     model.started[index] = time.perf_counter()
     model.requests[index].async_infer(feed)
+    marks.append(time.perf_counter())
     if not params.get("wait", True):
         return {"request": index}, {}
-    outputs, elapsed = collect(model, index)
+    outputs, elapsed = collect(model, index, marks)
+    if TIMING:
+        TIMES[:] = [marks[1] - marks[0], marks[2] - marks[1], elapsed / 1000.0, marks[4] - marks[3]]
     return {"request": index, "ms": elapsed}, outputs
 
 
@@ -280,20 +310,30 @@ def op_bench(core, models, params, tensors):
             "fps": count / total, "total_s": total}, {}
 
 
+def op_ping(core, models, params, tensors):
+    """Un aller-retour jusqu'ici, avec la charge qu'on veut : la mesure du trajet (bench/transport.py)."""
+    return {"bytes": sum(np.asarray(value).nbytes for value in tensors.values())}, {}
+
+
 def op_shutdown(core, models, params, tensors):
     return {}, {}
 
 
 HANDLERS = {"hello": op_hello, "devices": op_devices, "load": op_load, "unload": op_unload, "infer": op_infer,
-            "wait": op_wait, "bench": op_bench, "shutdown": op_shutdown}
+            "wait": op_wait, "bench": op_bench, "ping": op_ping, "shutdown": op_shutdown}
+
+
+TIMES = []  # NCSD_TIMING : preparation, lancement, attente, sorties de la derniere inference
 
 
 def serve(core, channel):
     """Traite les requetes d'un client jusqu'a sa deconnexion ; renvoie Vrai sur demande d'arret."""
     models = {}
+    previous = time.perf_counter()  # NCSD_TIMING : fin de l'operation precedente
     try:
         while True:
             params, tensors = channel.receive()
+            arrived = time.perf_counter()
             op = params.get("op")
             start = time.perf_counter()
             try:
@@ -306,6 +346,13 @@ def serve(core, channel):
             channel.send(result, outputs)
             log("%s %s en %.0f ms", op, "ok" if result.get("ok") else "ERREUR " + result.get("error", ""),
                 (time.perf_counter() - start) * 1000)
+            if TIMING and op == "infer" and len(TIMES) == 4:
+                # d'ou vient le temps d'une inference : le trajet jusqu'ici (et le travail du client), le travail du
+                # serveur autour du moteur, et le moteur lui-meme (donnees envoyees a la cle, calcule, resultats lus)
+                log("temps : arrivee %.1f ms, preparation %.1f, lancement %.1f, moteur %.1f, sorties %.1f, reponse %.1f",
+                    (arrived - previous) * 1000, TIMES[0] * 1000, TIMES[1] * 1000, TIMES[2] * 1000, TIMES[3] * 1000,
+                    (time.perf_counter() - start) * 1000 - sum(TIMES) * 1000)
+            previous = time.perf_counter()
             if op == "shutdown":
                 return True
     except (Disconnected, OSError, ValueError):
@@ -319,15 +366,14 @@ def main():
     server = listen(PORT)  # avant d'initialiser le moteur : un client qui arrive deja attend ici
     core = IECore()
     log("pre : %s", ", ".join(core.available_devices) or "aucun peripherique")
-    while True:
-        connection, _ = server.accept()
-        connection.settimeout(None)
-        log("client connecte")
-        stop = serve(core, Channel(connection))
-        connection.close()
-        log("client deconnecte")
-        if stop:
-            break
+    connection, _ = server.accept()
+    connection.settimeout(None)
+    log("client connecte")
+    serve(core, Channel(connection))
+    connection.close()
+    log("client deconnecte")
+    # Un moteur, un client : lorsqu'il part, meme tue net, le moteur s'arrete avec lui. Le conteneur (--rm)
+    # disparait et rend la cle, au lieu de rester la a attendre un client qui ne reviendra pas.
     server.close()
     log("arret")
 

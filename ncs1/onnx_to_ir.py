@@ -71,12 +71,17 @@ class Converted:
         description = {"outputs": [[name, None if shape is None else [int(d) for d in shape]]
                                    for name, shape in converter.final_outputs],
                        "engine": dict((item["engine"], item["name"]) for item in converter.net.outputs),
-                       "host": list(converter.host_inputs) if converter.host_nodes else None}
+                       "host": list(converter.host_inputs) if converter.host_nodes else None,
+                       "onnx": converter.device_onnx}
         with open(os.path.join(self.directory, "model.json"), "w", encoding="utf-8") as handle:
             json.dump(description, handle)
+        import onnx
         if converter.host_nodes:
-            import onnx
             onnx.save_model(converter.host_model, os.path.join(self.directory, "host.onnx"))
+        if converter.device_onnx:
+            # Le graphe que la cle calcule, pour la cle simulee (ncs1.mock) : le modele lui-meme quand il tient entier
+            onnx.save_model(converter.model if not converter.host_nodes else converter.device_graph(),
+                            os.path.join(self.directory, converter.device_onnx))
 
     def __str__(self):
         return "%d couches IR (%s) ; %d noeud(s) evalue(s) a la conversion%s%s" % (
@@ -114,6 +119,14 @@ def numpy_type(kind):
     if mapping is not None and hasattr(mapping, "tensor_dtype_to_np_dtype"):
         return mapping.tensor_dtype_to_np_dtype(kind)
     return onnx.helper.tensor_dtype_to_np_dtype(kind)
+
+
+def scalar(value):
+    """La valeur d'une constante scalaire, donnee par un tableau d'un element ou par la valeur seule.
+
+    numpy 2 refuse float() et int() sur un tableau d'un element : toute constante scalaire passe par ici.
+    """
+    return value.item() if isinstance(value, np.ndarray) else value
 
 
 def macs(node, shapes, constants):
@@ -223,13 +236,14 @@ def engine_nearest(matrix, size_in):
 class Converter:
     """Traduit un graphe ONNX en reseau IR, couche par couche."""
 
-    def __init__(self, model, directory=None, name=None, input_shapes=None):
+    def __init__(self, model, directory=None, name=None, input_shapes=None, device_onnx="device.onnx"):
         if input_shapes:
             fix_input_shapes(model, input_shapes)
         self.model, self.graph = model, model.graph
         self.opset = next((o.version for o in model.opset_import if o.domain in ("", "ai.onnx")), OPSET)
         self.directory = directory
         self.name = name or self.graph.name or "ncs1"
+        self.device_onnx = device_onnx  # nom du fichier, ou None pour ne pas l'ecrire
         self._shapes, self._types = None, {}  # formes et types de tous les tenseurs, une fois inferees
         self._reset()
 
@@ -399,8 +413,11 @@ class Converter:
         """Les sorties du reseau IR, et le graphe ONNX du post-traitement laisse a l'ordinateur."""
         from onnx import helper, numpy_helper
         self.host_nodes = [node for node in nodes if id(node) in host]
+        self.device_nodes = [node for node in nodes if id(node) not in host]
+        self.device_outputs = []  # ce que la cle rend : les sorties du modele, et les tenseurs de la coupure
         self.final_outputs = []
         if not self.host_nodes:
+            self.device_outputs = [info.name for info in self.graph.output]
             for info in self.graph.output:
                 name = self.target(info.name)
                 if name not in self.ports and name not in self.constants:
@@ -442,6 +459,7 @@ class Converter:
             if source not in self.ports:
                 raise Unsupported("la sortie « %s » n'est pas produite" % name)
             self.net.result(self.source(name), self.shapes[source], name)
+            self.device_outputs.append(name)
             if name not in given:  # un tenseur intermediaire, que la cle renvoie desormais
                 self.cut.append(name)
                 inputs.append(helper.make_tensor_value_info(name, helper.TensorProto.FLOAT, self.shapes[source]))
@@ -460,6 +478,31 @@ class Converter:
         for info in self.graph.output:
             dims = shapes.get(info.name) or onnx_fold.shape_of(info)
             self.final_outputs.append((info.name, list(dims) if all(isinstance(d, int) for d in dims) else None))
+
+    def device_graph(self):
+        """Le graphe ONNX de ce que la cle calcule, pour la cle simulee (ncs1.mock).
+
+        Les noeuds laisses a la cle, tels qu'ils etaient dans le modele, pris a leurs sorties
+        la ou la coupure les donne a l'ordinateur. Le reseau IR en est une autre ecriture
+        (fusions, parades) : celui-ci se lit avec onnxruntime.
+        """
+        from onnx import TensorProto, helper
+        self._inferred_shapes()
+        internal = set(name for node in self.device_nodes for name in list(node.input) + list(node.output) if name)
+        outputs = []
+        for name in self.device_outputs:
+            try:
+                shape = self.shape(name)
+            except Unsupported:
+                shape = self._shapes.get(name)
+            outputs.append(helper.make_tensor_value_info(name, self._types.get(name) or TensorProto.FLOAT, shape))
+        graph = helper.make_graph(self.device_nodes, self.graph.name,
+                                  [info for info in self.graph.input if info.name not in self.constants], outputs,
+                                  initializer=[tensor for tensor in self.graph.initializer if tensor.name in internal],
+                                  value_info=[info for info in self.graph.value_info if info.name in internal])
+        model = helper.make_model(graph, opset_imports=list(self.model.opset_import), producer_name="ncs1")
+        model.ir_version = self.model.ir_version
+        return model
 
     def _prepare(self, nodes):
         """Repere ce qui sera fondu dans une convolution : les normalisations qui les suivent."""
@@ -657,7 +700,7 @@ class Converter:
             if not node.input[1] or node.input[1] not in self.constants:
                 return None
             pads = self.constants[node.input[1]].astype(np.int64)
-            value = float(self.constants[node.input[2]]) if len(node.input) > 2 and node.input[2] else 0.0
+            value = float(scalar(self.constants[node.input[2]])) if len(node.input) > 2 and node.input[2] else 0.0
             axes = self.constants[node.input[3]] if len(node.input) > 3 and node.input[3] else None
         else:
             pads = np.array(attrs["pads"], np.int64)
@@ -898,9 +941,9 @@ class Converter:
         high = self.constants[node.input[2]] if len(node.input) > 2 and node.input[2] else attrs.get("max")
         data = {}
         if low is not None:
-            data["min"] = repr(float(low))
+            data["min"] = repr(float(scalar(low)))
         if high is not None:
-            data["max"] = repr(float(high))
+            data["max"] = repr(float(scalar(high)))
         self.unary(node, "Clamp", data)
 
     def on_LeakyRelu(self, node):
@@ -1061,13 +1104,16 @@ class Converter:
     def on_Split(self, node):
         attrs = onnx_fold.attributes(node)
         shape = self.shape(node.input[0])
-        axis = int(self.constants[node.input[1]]) if self.opset >= 18 else int(attrs.get("axis", 0))
-        axis %= len(shape)
-        # La taille des parts est un attribut avant l'ensemble 13, une entree ensuite : l'export
-        # de PyTorch la donne meme quand elles sont egales.
+        # L'axe est toujours un attribut. Les tailles des parts aussi jusqu'a l'ensemble 12 ; a partir de 13, c'est
+        # une entree facultative (l'export de PyTorch la donne meme quand elles sont egales), et 18 ajoute
+        # num_outputs quand elles ne sont pas donnees.
+        axis = int(attrs.get("axis", 0))
         sizes = list(attrs["split"]) if "split" in attrs else []
-        if not sizes and 13 <= self.opset < 18 and len(node.input) > 2 and node.input[2]:
-            sizes = [int(v) for v in self.constants[node.input[2]]]
+        if self.opset >= 13 and len(node.input) > 1 and node.input[1]:
+            if node.input[1] not in self.constants:
+                raise Unsupported("Split a tailles de parts calculees (noeud « %s »)" % node.name)
+            sizes = [int(v) for v in self.constants[node.input[1]]]
+        axis %= len(shape)
         if sizes and (len(sizes) != len(node.output) or len(set(sizes)) != 1):
             raise Unsupported("Split en parts inegales (noeud « %s »)" % node.name)
         self._split(node, node.input[0], axis, list(node.output))
@@ -1254,9 +1300,11 @@ def inspect(model):
     return dict(counter.most_common()), sorted(set(counter) - SUPPORTED)
 
 
-def convert(model, directory=None, input_shapes=None):
+def convert(model, directory=None, input_shapes=None, device_onnx="device_onnx"):
     """Traduit un modele ONNX en reseau IR (net.xml et net.bin) dans le dossier ; renvoie Converted.
 
     input_shapes fixe la forme des entrees a axes dynamiques (voir fix_input_shapes).
+    device_onnx : nom du fichier ou est aussi ecrit le graphe de ce que la cle calcule (pour
+    la cle simulee, ncs1.mock) ; None pour ne pas l'ecrire.
     """
-    return Converter(load(model), directory, input_shapes=input_shapes).run()
+    return Converter(load(model), directory, input_shapes=input_shapes, device_onnx=device_onnx).run()

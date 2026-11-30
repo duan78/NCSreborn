@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NCSreborn · modèle de langage sur la clé</title>
+<style>
+  :root { color-scheme: dark; --bg:#0d1117; --panel:#161b22; --border:#30363d; --text:#e6edf3; --muted:#8b949e; --accent:#2ea043; --busy:#d29922; --away:#f85149; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header { display:flex; align-items:center; gap:14px; flex-wrap:wrap; padding:13px 22px; border-bottom:1px solid var(--border); }
+  header h1 { font-size:17px; margin:0; font-weight:600; }
+  header .info { color:var(--muted); font-size:13px; }
+  header .dot { width:9px; height:9px; border-radius:50%; background:var(--accent); margin-left:auto; flex:none; }
+  header .dot.busy { background:var(--busy); }
+  header .dot.away { background:var(--away); }
+  main { display:grid; grid-template-columns: minmax(320px, 440px) 1fr; gap:18px; padding:18px 22px; align-items:start; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  .panel { background:var(--panel); border:1px solid var(--border); border-radius:8px; padding:14px; }
+  label { display:block; font-size:12px; color:var(--muted); margin:10px 0 3px; }
+  textarea { width:100%; min-height:170px; resize:vertical; background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:6px; padding:10px; font:14px/1.45 ui-monospace, Consolas, monospace; }
+  input[type=number] { width:92px; background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:6px; padding:4px 7px; font:inherit; }
+  .row { display:flex; flex-wrap:wrap; gap:6px 16px; }
+  button { background:#21262d; color:var(--text); border:1px solid var(--border); border-radius:6px; padding:6px 12px; cursor:pointer; font:inherit; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600; padding:8px 18px; }
+  button:disabled { opacity:.45; cursor:default; }
+  .presets { display:flex; flex-wrap:wrap; gap:6px; margin-top:10px; }
+  .presets button { font-size:12px; padding:3px 9px; }
+  #outputs { display:grid; gap:12px; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); }
+  .card { background:var(--panel); border:1px solid var(--border); border-radius:8px; padding:12px; display:flex; flex-direction:column; }
+  .card .text { white-space:pre-wrap; overflow-wrap:anywhere; font:14px/1.5 ui-monospace, Consolas, monospace; min-height:120px; flex:1; }
+  .card .bar { display:flex; justify-content:space-between; align-items:center; gap:10px; color:var(--muted); font-size:12px; margin-top:8px; }
+  .hint { color:var(--muted); font-size:12px; margin-top:10px; min-height:18px; }
+  .text.cursor::after { content:"▍"; color:var(--busy); animation: blink 1s steps(1) infinite; }
+  @keyframes blink { 50% { opacity:0; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>NCSreborn · <span id="model">…</span></h1>
+  <span class="info" id="info">interrogation du serveur…</span>
+  <span class="dot" id="dot" title="prêt"></span>
+</header>
+<main>
+  <section class="panel">
+    <label for="prompt">Début : le début du texte. Le modèle écrit ce qui suit.</label>
+    <textarea id="prompt" spellcheck="false" placeholder="Once upon a time"></textarea>
+    <div class="presets" id="presets"></div>
+    <div class="row">
+      <div><label for="temperature">Température (0 : toujours la même suite)</label><input id="temperature" type="number" min="0" max="2" step="0.05" value="0.7"></div>
+      <div><label for="topk">Top-k (0 : tous)</label><input id="topk" type="number" min="0" max="32000" step="1" value="40"></div>
+      <div><label for="tokens">Jetons au plus</label><input id="tokens" type="number" min="1" max="255" step="1" value="60"></div>
+      <div><label for="n">Variantes</label><input id="n" type="number" min="1" max="16" step="1" value="1"></div>
+      <div><label for="seed">Graine</label><input id="seed" type="number" min="0" max="99999999" step="1" value="0"></div>
+      <div id="guidediv" hidden><label for="guided">Décodage guidé <span id="guideinfo"></span></label><input id="guided" type="checkbox" checked style="width:auto"></div>
+    </div>
+    <div class="row" style="margin-top:14px">
+      <button class="primary" id="go">Écrire la suite</button>
+      <button id="stop" disabled>Arrêter</button>
+      <button id="clear">Effacer</button>
+    </div>
+    <div class="hint" id="status">Ctrl+Entrée écrit la suite. Une génération à la fois : la clé n'en fait qu'une.</div>
+  </section>
+  <section id="outputs"></section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+let controller = null, cards = [], contexte = 0;
+
+async function presets() {
+  try {
+    const list = await (await fetch("presets")).json();
+    for (const p of list) {
+      const b = document.createElement("button"); b.textContent = p.name; b.title = p.prompt;
+      b.onclick = () => { const mark = p.prompt.indexOf("|"); $("prompt").value = p.prompt.replace("|", ""); $("prompt").focus();
+                          $("prompt").setSelectionRange(mark < 0 ? p.prompt.length : mark, mark < 0 ? p.prompt.length : mark); };
+      $("presets").appendChild(b);
+    }
+  } catch (e) { /* pas de préréglages : rien a montrer */ }
+}
+
+async function health() {
+  try {
+    const h = await (await fetch("health")).json();
+    $("model").textContent = h.model;
+    contexte = h.context;
+    $("tokens").max = Math.max(1, contexte - 1);
+    if (parseInt($("tokens").value) > contexte - 1) $("tokens").value = contexte - 1;
+    const cle = h.stick;
+    $("info").textContent = cle === "away"
+      ? "la clé est absente : la rebrancher, cette page la suit"
+      : cle && h.status !== "ok"
+      ? "le moteur démarre sur la clé…"
+      : `${h.device} · ${contexte} jetons de contexte au plus · ${h.busy ? "occupée" : "prête"} · en ligne depuis ${Math.floor(h.uptime_s / 60)} min`;
+    $("dot").classList.toggle("away", cle === "away");
+    $("dot").classList.toggle("busy", !!h.busy && cle !== "away");
+    $("guidediv").hidden = !h.guide_loaded;              // le serveur a reçu un guide : la case apparait, cochee
+  } catch (e) { $("info").textContent = "le serveur ne répond pas"; }
+}
+
+function handle(ev) {
+  if (ev.type === "piece") { if (cards[ev.row]) cards[ev.row].text.textContent += ev.text; }
+  else if (ev.type === "done") {
+    const finis = Array.isArray(ev.finished) ? ev.finished : [ev.finished];
+    const jetons = Array.isArray(ev.tokens) ? ev.tokens.reduce((a, b) => a + b, 0) : ev.tokens;
+    cards.forEach((c, i) => { c.text.classList.remove("cursor"); c.end.textContent = finis[i] ? "terminé par le modèle" : "coupé par la limite de jetons"; });
+    $("status").textContent = `${jetons} jetons en ${ev.wall_s} s · ${ev.tok_s.toFixed(1)} jetons/s` + (ev.batch > 1 ? ` cumulés sur ${ev.batch} textes` : "")
+                                   + ` · ${ev.ms.toFixed(0)} ms par pas sur la clé` + (ev.guided ? " · guidé" : "");
+  } else if (ev.type === "error") $("status").textContent = ev.message;
+}
+
+async function generate() {
+  const body = { prompt: $("prompt").value, temperature: parseFloat($("temperature").value), top_k: parseInt($("topk").value),
+                 max_tokens: parseInt($("tokens").value), n: parseInt($("n").value), seed: parseInt($("seed").value),
+                 guide: !$("guidediv").hidden && $("guided").checked };
+  if (!body.prompt.trim() || controller) return;
+  controller = new AbortController();
+  $("go").disabled = true; $("stop").disabled = false; $("dot").classList.add("busy");
+  $("outputs").innerHTML = ""; cards = [];
+  for (let i = 0; i < body.n; i++) {
+    const card = document.createElement("div"); card.className = "card";
+    const text = document.createElement("div"); text.className = "text cursor";
+    const bar = document.createElement("div"); bar.className = "bar";
+    const end = document.createElement("span");
+    const copy = document.createElement("button"); copy.textContent = "Copier";
+    copy.onclick = () => { navigator.clipboard.writeText($("prompt").value + text.textContent); copy.textContent = "Copié"; setTimeout(() => copy.textContent = "Copier", 1200); };
+    bar.append(end, copy); card.append(text, bar); $("outputs").appendChild(card);
+    cards.push({ text, end });
+  }
+  $("status").textContent = "écriture…";
+  try {
+    const response = await fetch("generate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: controller.signal });
+    if (!response.ok) throw new Error((await response.json()).error?.message || response.statusText);
+    const reader = response.body.getReader(), decoder = new TextDecoder(); let buffer = "";
+    for (;;) {
+      const { value, done } = await reader.read(); if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let i; while ((i = buffer.indexOf("\n\n")) >= 0) { const raw = buffer.slice(0, i); buffer = buffer.slice(i + 2); if (raw.startsWith("data: ")) handle(JSON.parse(raw.slice(6))); }
+    }
+  } catch (e) { $("status").textContent = e.name === "AbortError" ? "arrêté" : e.message; }
+  finally { cards.forEach((c) => c.text.classList.remove("cursor")); $("go").disabled = false; $("stop").disabled = false; $("dot").classList.remove("busy"); controller = null; }
+}
+
+$("go").onclick = generate;
+$("stop").onclick = () => controller && controller.abort();
+$("clear").onclick = () => { $("outputs").innerHTML = ""; cards = []; $("status").textContent = ""; };
+$("prompt").addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); generate(); } });
+health(); presets(); setInterval(health, 5000);
+</script>
+</body>
+</html>
