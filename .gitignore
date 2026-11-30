@@ -11,5 +11,10 @@ venv/
 *.onnx
 *.pth
 *.pt
+*.bin
+*.npy
 net.xml
 net.bin
+
+# ce qu'ecrivent les demonstrations detect et faces : les images annotees
+*_detecte.*
