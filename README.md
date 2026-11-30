@@ -287,7 +287,7 @@ Official sources everything is taken from: Docker image `openvino/ubuntu18_runti
 ## Contributing
 
 - **You ran it elsewhere** — another PC, another stick, another model? An issue with what you measured helps more than a star.
-- **What needs no stick is checked on every push**: `.github/workflows/ci.yml` runs, under Linux and under Windows, the self-test on the simulated stick, the language model against its reference, the server (with OpenAI's official client), the page and YuNet; under Linux, where Docker is available, the image is built and the real engine passes the self-test on its CPU.
+- **What needs no stick is checked on every push**: `.github/workflows/ci.yml` runs, under Linux and under Windows, the self-test on the simulated stick, the language model against its reference, the server (with OpenAI's official client), the page and YuNet; under Linux, where Docker is available, the image is built and the real engine passes the self-test on its CPU. The workflow ran on GitHub on 30 November 2026, on both systems: everything passed there.
 - **What needs the stick** is measured by the scripts of `bench/`, one process at a time; their logs are in `results/`.
 - **The USB path** (`ncs1/winusb.py`, the gateway) is delicate: a change is tested between two loads, never during the stick's start-up.
 - Questions, results, ideas: the repository's [Discussions](https://github.com/duan78/NCSreborn/discussions).

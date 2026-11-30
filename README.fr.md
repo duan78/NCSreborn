@@ -287,7 +287,7 @@ Sources officielles dont tout est tiré : image Docker `openvino/ubuntu18_runtim
 ## Contribuer
 
 - **Vous l'avez fait tourner ailleurs** — un autre PC, une autre clé, un autre modèle ? Un ticket avec ce que vous avez mesuré aide plus qu'une étoile.
-- **Ce qui n'a pas besoin de la clé est vérifié à chaque poussée** : `.github/workflows/ci.yml` lance, sous Linux et sous Windows, l'autotest sur la clé simulée, le modèle de langage contre sa référence, le serveur (avec le client officiel d'OpenAI), la page et YuNet ; sous Linux, où Docker est disponible, l'image se construit et le moteur réel passe l'autotest sur son processeur.
+- **Ce qui n'a pas besoin de la clé est vérifié à chaque poussée** : `.github/workflows/ci.yml` lance, sous Linux et sous Windows, l'autotest sur la clé simulée, le modèle de langage contre sa référence, le serveur (avec le client officiel d'OpenAI), la page et YuNet ; sous Linux, où Docker est disponible, l'image se construit et le moteur réel passe l'autotest sur son processeur. Ce workflow a tourné sur GitHub le 30 novembre 2026, sous les deux systèmes : tout y est passé.
 - **Ce qui a besoin de la clé** se mesure par les scripts de `bench/`, un processus à la fois ; leurs journaux sont dans `results/`.
 - **Le trajet USB** (`ncs1/winusb.py`, la passerelle) est délicat : une modification se teste entre deux chargements, jamais pendant la mise en route de la clé.
 - Questions, résultats, idées : les [Discussions](https://github.com/duan78/NCSreborn/discussions) du dépôt.
