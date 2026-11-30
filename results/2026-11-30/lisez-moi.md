@@ -6,7 +6,7 @@ est sorti, précédé de sa ligne de commande et de son heure.
 
 | Fichier | Ce que c'est | Machine |
 |---|---|---|
-| `selftest_cle.txt` | `ncs1 selftest --device MYRIAD` : les 70 cas (67 opérations et petits réseaux contre onnxruntime, dont 4 refus attendus ; 3 cas du réseau d'un pas de décodage contre une référence numpy), 0 échec | au repos |
+| `selftest_cle.txt` | `ncs1 selftest --device MYRIAD` : les 70 cas (67 opérations et petits réseaux contre onnxruntime, dont 4 refus attendus ; 3 cas du réseau d'un pas de décodage contre une référence numpy), 0 échec. Repris à la fin de la séance, après que les modules de la clé ont cessé d'être chargés à l'importation | occupée |
 | `setup_depuis_rien.txt` | `setup.cmd` dans une copie du dépôt, depuis rien : environnement créé, paquet installé (numpy 2.5.5), image construite, autotest sur la clé, 70 cas. Il date d'avant la correction du paquetage : ses trois avertissements « Package 'ncs1.data' is absent from the `packages` configuration » (aussi `docker` et `firmware`) ont disparu depuis, vérifié par la construction d'une roue (33 fichiers, données et firmware compris) et par une installation editable dans un environnement jetable | au repos |
 | `selftest_cpu.txt` | le même autotest (70 cas) sur le processeur du moteur, sans la clé | occupée |
 | `anatomie_cle.txt` | `bench/anatomy.py` : le prix fixe d'une inférence, et celui de chaque sorte de couche (la marge sur 50 répétitions, 100 inferences par réseau) | **au repos** |
