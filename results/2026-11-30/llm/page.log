@@ -1,0 +1,10 @@
+ncs1 web 0.3.0 : tinystories15m-ncs1 dans un navigateur, http://127.0.0.1:49857
+stories15M : 6 couches, contexte de 64 jetons, prets en 4.0 s
+30/Nov/2026 15:18:53 "GET /health HTTP/1.1" 200 -
+30/Nov/2026 15:18:53 "GET / HTTP/1.1" 200 -
+30/Nov/2026 15:18:53 "GET /presets HTTP/1.1" 200 -
+30/Nov/2026 15:18:53 "POST /generate HTTP/1.1" 200 -
+30/Nov/2026 15:18:55 "POST /generate HTTP/1.1" 200 -
+30/Nov/2026 15:19:03 "GET /health HTTP/1.1" 200 -
+30/Nov/2026 15:19:03 "GET /rien HTTP/1.1" 404 -
+30/Nov/2026 15:19:03 "POST /generate HTTP/1.1" 400 -

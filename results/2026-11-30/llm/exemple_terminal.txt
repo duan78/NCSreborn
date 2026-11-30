@@ -1,0 +1,6 @@
+# py -3.12 -m ncs1 llm "Once upon a time, there was a dragon" --tokens 54   (machine au repos)  —  2026-11-30 16:47:51
+# stories15M : 6 couches, contexte de 64 jetons, charge en 1.7 s
+Once upon a time, there was a dragon. The dragon was big and green. He lived in a cave on a mountain. One day, the dragon was very hungry. He wanted to eat something yummy. So, he went to the forest to find some food.
+In the forest,
+  [54 jetons en 2.9 s : 18.8 jetons/s, 39 ms par pas cote moteur]
+exit=0

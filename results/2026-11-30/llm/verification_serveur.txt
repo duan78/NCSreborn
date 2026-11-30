@@ -1,0 +1,29 @@
+# py -3.12 bench/server_check.py --device MYRIAD --log C:/Users/<compte>/Downloads/NCSreborn-main/results/2026-11-30/llm/serveur.log  —  2026-11-30 15:19:23
+REUSSI  le serveur repond a /health, pret: {"model": "tinystories15m-ncs1", "device": "Intel Neural Compute Stick 1 (Myriad 2)", "engine": "2020.3.2-3506-c35b42b1d89-releases/2020/3"}
+REUSSI  le modele porte le nom attendu: tinystories15m-ncs1
+REUSSI  /v1/models nomme le modele: {'object': 'list', 'data': [{'id': 'tinystories15m-ncs1', 'object': 'model', 'created': 1796048364, 'owned_by': 'ncs1', 'context_window': 64}]}
+REUSSI  /v1/completions, glouton : le texte connu sur ce debut: 2627 ms, usage {'prompt_tokens': 5, 'completion_tokens': 40, 'total_tokens': 45}, fin length
+REUSSI  completions : prompt et jetons ecrits comptes: {'prompt_tokens': 5, 'completion_tokens': 40, 'total_tokens': 45}
+REUSSI  completions avec echo : le debut vient en tete
+REUSSI  completions : max_tokens est borne par le contexte: {'prompt_tokens': 5, 'completion_tokens': 59, 'total_tokens': 64}
+REUSSI  completions avec trois debuts : trois histoires, ecrites ensemble: 4944 ms ; usage {'prompt_tokens': 43, 'completion_tokens': 92, 'total_tokens': 135}
+REUSSI  /v1/chat/completions : un message d'assistant: ', there was a little girl named Lily. She liked to write stories about her family and frie'
+REUSSI  conversation : max_tokens nul donne au moins un jeton: 200
+REUSSI  completions au fil de l'eau : le meme texte, par morceaux, puis [DONE]: 42 evenements, fin length, usage {'prompt_tokens': 5, 'completion_tokens': 40, 'total_tokens': 45}
+REUSSI  conversation au fil de l'eau : le role, puis le texte, puis [DONE]: 27 evenements, texte ', there was a little girl named Lily. Sh'
+REUSSI  tirage : une graine donne la meme histoire, une autre une autre: graine 7 : ', there was a mighty tree in a forest. Many animals liked the tree bec'
+      graine 8 : ', there was a little boy named Timmy. Timmy loved to climb trees and e'
+REUSSI  client openai : models.list(): ['tinystories15m-ncs1']
+REUSSI  client openai : completions.create(): ', there was a little girl named Lily. She loved to', usage 5+30
+REUSSI  client openai : chat.completions.create(): ', there was a little girl named Lily. She loved to play outs'
+REUSSI  client openai : chat.completions.create(stream=True): ', there was a little girl named Lily. She loved to play outs'
+REUSSI  client openai : completions.create() avec deux debuts: usage 44 jetons
+REUSSI  quatre demandes a la fois : toutes repondues, une generation a la fois: 8752 ms a elles quatre
+REUSSI  un debut vide est refuse avec 400: rien a prolonger
+REUSSI  une route inconnue repond 404
+REUSSI  le moteur meurt : la generation est refusee (503), le serveur continue: la cle s'est arretee : lien avec le moteur coupe : [WinError 10053] Une connexion établie  en 112 ms
+REUSSI  le serveur repart tout seul : le meme texte, 200: 12.5 s
+REUSSI  toujours la meme histoire apres tout
+REUSSI
+derniere generation : {"tokens": 20, "batch": 1, "steps": 24, "ids": [29892, 727, 471, 263, 2217, 7826, 4257, 365, 2354, 29889, 2296, 18012, 304, 1708, 5377, 297, 278, 6575, 845, 457], "seconds": 1.4296683999709785, "tok_s": 13.989257928905744, "ms": 46.03630304336548, "finished": false, "prompt_tokens": 4}
+exit=0

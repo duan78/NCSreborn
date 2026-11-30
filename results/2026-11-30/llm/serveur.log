@@ -1,0 +1,31 @@
+ncs1 serve 0.3.0 : tinystories15m-ncs1 sur http://127.0.0.1:51581/v1
+stories15M : 6 couches, contexte de 64 jetons, prets en 10.5 s
+30/Nov/2026 15:19:34 "GET /health HTTP/1.1" 200 -
+30/Nov/2026 15:19:34 "GET /v1/models HTTP/1.1" 200 -
+30/Nov/2026 15:19:37 "POST /v1/completions HTTP/1.1" 200 -
+30/Nov/2026 15:19:38 "POST /v1/completions HTTP/1.1" 200 -
+30/Nov/2026 15:19:42 "POST /v1/completions HTTP/1.1" 200 -
+30/Nov/2026 15:19:47 "POST /v1/completions HTTP/1.1" 200 -
+30/Nov/2026 15:19:49 "POST /v1/chat/completions HTTP/1.1" 200 -
+30/Nov/2026 15:19:50 "POST /v1/chat/completions HTTP/1.1" 200 -
+30/Nov/2026 15:19:50 "POST /v1/completions HTTP/1.1" 200 -
+30/Nov/2026 15:19:52 "POST /v1/chat/completions HTTP/1.1" 200 -
+30/Nov/2026 15:19:56 "POST /v1/completions HTTP/1.1" 200 -
+30/Nov/2026 15:19:58 "POST /v1/completions HTTP/1.1" 200 -
+30/Nov/2026 15:20:01 "POST /v1/completions HTTP/1.1" 200 -
+30/Nov/2026 15:20:03 "GET /v1/models HTTP/1.1" 200 -
+30/Nov/2026 15:20:05 "POST /v1/completions HTTP/1.1" 200 -
+30/Nov/2026 15:20:07 "POST /v1/chat/completions HTTP/1.1" 200 -
+30/Nov/2026 15:20:07 "POST /v1/chat/completions HTTP/1.1" 200 -
+30/Nov/2026 15:20:16 "POST /v1/completions HTTP/1.1" 200 -
+30/Nov/2026 15:20:18 "POST /v1/completions HTTP/1.1" 200 -
+30/Nov/2026 15:20:21 "POST /v1/completions HTTP/1.1" 200 -
+30/Nov/2026 15:20:23 "POST /v1/completions HTTP/1.1" 200 -
+30/Nov/2026 15:20:25 "POST /v1/completions HTTP/1.1" 200 -
+30/Nov/2026 15:20:25 "POST /v1/completions HTTP/1.1" 400 -
+30/Nov/2026 15:20:25 "POST /v1/rien HTTP/1.1" 404 -
+30/Nov/2026 15:20:26 "POST /v1/completions HTTP/1.1" 503 -
+stories15M : 6 couches, contexte de 64 jetons, prets en 10.9 s
+30/Nov/2026 15:20:38 "POST /v1/completions HTTP/1.1" 200 -
+30/Nov/2026 15:20:40 "POST /v1/completions HTTP/1.1" 200 -
+30/Nov/2026 15:20:40 "GET /health HTTP/1.1" 200 -

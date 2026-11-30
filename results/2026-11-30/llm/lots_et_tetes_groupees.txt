@@ -1,0 +1,25 @@
+# ncs1 llm : variantes d'un meme pas, et le 260K a tetes groupees  —  2026-11-30 14:09:46
+
+## --variants 4 --tokens 40 --seed 3
+# stories15M : 6 couches, contexte de 64 jetons par pas de 4 textes, charge en 3.5 s
+--- variante 1 ---Once upon a time, there was a dragon. The dragon was big and green, with a long tail that sparkled in the sun. The dragon was very hungry and wanted to eat something. 
+--- variante 2 ---Once upon a time, there was a dragon. The dragon was very big and had many wings. One day, the dragon was flying in the sky. The dragon hit a tree and fell down. The tree was dead. The
+  [160 jetons en 9.0 s sur 4 textes (50 pas) : 17.8 jetons/s cumules, 132 ms par pas cote moteur, 0 termine(s) par le modele]
+
+## --variants 8 --tokens 40 --seed 3
+# stories15M : 6 couches, contexte de 64 jetons par pas de 8 textes, charge en 3.2 s
+--- variante 1 ---Once upon a time, there was a dragon. It was big and scary, with red scales and sharp teeth. One day, the dragon wanted to move. It had never moved before, so it went to the top of a mountain
+--- variante 2 ---Once upon a time, there was a dragon. The dragon was big and green. It had a long tail and sharp claws. The dragon liked to fly high in the sky and look down at the trees. One day, the
+  [320 jetons en 15.1 s sur 8 textes (50 pas) : 21.3 jetons/s cumules, 228 ms par pas cote moteur, 0 termine(s) par le modele]
+
+## tinystories260k (telecharge une fois)
+# stories260K : 5 couches, contexte de 64 jetons, charge en 2.3 s
+Once upon a time, there was a little girl named Lily. She loved to play outside in the park. One day, she saw a big, red ball. She wanted to play with it, but it was too high.
+Lily
+  [30 jetons en 3.5 s : 8.5 jetons/s, 47 ms par pas cote moteur]
+
+## temperature 0.8, top-k 40, graine 3
+# stories15M : 6 couches, contexte de 64 jetons, charge en 2.4 s
+Once upon a time, there was a dragon. The dragon was big and green with green wings. The dragon lived in a cave on top of a mountain. The mountain was very tall and had a lot of snow on top. The dragon was happy in his cave.
+One
+  [50 jetons en 4.7 s : 10.6 jetons/s, 56 ms par pas cote moteur]

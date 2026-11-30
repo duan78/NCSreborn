@@ -1,0 +1,10 @@
+# py -3.12 bench/endurance.py --device MYRIAD --minutes 30 --tranche 5  —  2026-11-30 15:33:04
+Endurance : 30 min sur MYRIAD, un compte rendu toutes les 5 min ; moteur 2026-11-30 15:33:05
+Moteur 2020.3.2-3506-c35b42b1d89-releases/2020/3
+  5.0 min : 76 cycle(s) ; YuNet   5.1 img/s, pas de decodage  16.2 /s ; ecart aux sorties du debut : aucun
+ 10.0 min : 52 cycle(s) ; YuNet   3.4 img/s, pas de decodage  11.0 /s ; ecart aux sorties du debut : aucun
+ 15.1 min : 51 cycle(s) ; YuNet   3.4 img/s, pas de decodage  10.9 /s ; ecart aux sorties du debut : aucun
+ 20.1 min : 53 cycle(s) ; YuNet   3.5 img/s, pas de decodage  11.2 /s ; ecart aux sorties du debut : aucun
+ 25.1 min : 54 cycle(s) ; YuNet   3.6 img/s, pas de decodage  11.5 /s ; ecart aux sorties du debut : aucun
+Fin : 337 cycles en 30.1 min. Ecart aux sorties du debut : aucun. YuNet de 3.4 a 5.1 img/s selon la tranche, le pas de 10.9 a 16.2 /s.
+exit=0

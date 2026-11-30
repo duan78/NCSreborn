@@ -1,0 +1,7 @@
+# etat de la cle a la fin de la seance  —  2026-11-30 16:56:27
+# py -3.12 -m ncs1 status
+Cle en etat bootloader : Movidius MA2X5X (Movidius Ltd.), USB version non indiquee, SuperSpeed, 2000 mA sur le bus
+  numero de serie 03e72150 ; 2 endpoint(s) : 0x01 sortie masse, paquet max 512, 0x81 entree masse, paquet max 512
+
+# docker ps -a --filter name=ncs1-engine
+(aucun conteneur au-dessus : propre)
