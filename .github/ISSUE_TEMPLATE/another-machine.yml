@@ -1,0 +1,34 @@
+name: Je l'ai fait tourner ailleurs
+description: "Un autre PC, une autre clé, un autre modèle : ce qui a marché et ce que vous avez mesuré."
+labels: ["résultats"]
+body:
+  - type: markdown
+    attributes:
+      value: "Plus utile qu'une étoile : ce que la clé a fait ailleurs devient les chiffres de la version suivante."
+  - type: textarea
+    id: machine
+    attributes:
+      label: La machine
+      description: La clé, la version de Windows, le processeur, le port USB (ou le concentrateur), la version de Python, celle de Docker Desktop, et son mode (WSL 2, Hyper-V, réseau en miroir)."
+    validations:
+      required: true
+  - type: textarea
+    id: demarrage
+    attributes:
+      label: La mise en route
+      description: Ce que `ncs1 status` et `ncs1 devices` disent, le temps que met une session à démarrer."
+  - type: textarea
+    id: quoi
+    attributes:
+      label: Ce que vous avez lancé
+      description: Les commandes, les modèles, les options, les scripts de bench/.
+    validations:
+      required: true
+  - type: textarea
+    id: chiffres
+    attributes:
+      label: Ce que vous avez mesuré
+      description: Les lignes que les scripts ont imprimées, ou un tableau de votre cru. Rien de privé : pas de corpus, pas de poids, pas de texte de votre cru.
+      render: shell
+    validations:
+      required: true

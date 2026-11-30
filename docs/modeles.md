@@ -1,20 +1,29 @@
 # Des modèles utiles sur la clé
 
 Ce que la clé sait faire tourner de vraiment utile en 2026, ce que ça donne sur le matériel, et
-comment s'en servir. Tout ce qui est chiffré ici a été mesuré sur la clé, le 28 novembre 2026.
+comment s'en servir. Les chiffres des tableaux ont été mesurés sur la clé, le 28 novembre 2026,
+machine au repos ; ce que coûte chaque sorte de couche, le 30 novembre (`bench/anatomy.py`).
 
 ## Ce qui coûte sur cette clé
 
 Mesuré bloc par bloc sur le matériel, à garder en tête avant de choisir un modèle :
 
-- **Chaque étage coûte environ 0,12 ms**, quel que soit son travail : un biais, une fonction
-  d'activation, une addition résiduelle. Un réseau est donc limité par son nombre de couches
-  au moins autant que par ses calculs.
-- **Les couches minces ne paient pas.** Une convolution « depthwise » (un canal à la fois)
-  coûte 0,8 à 1,1 ms, autant qu'une convolution dense quatre fois plus grosse. Les réseaux à
-  convolutions séparables (MobileNet et compagnie) sont donc bien moins efficaces ici que leur
-  nombre d'opérations ne le laisse croire : ResNet-18 y traite dix fois plus de multiplications
-  par seconde que MobileNet v3 small.
+- **Chaque inférence paie un prix fixe de 9 à 10 ms** machine au repos (12 à 25 quand le processeur est
+  occupé), avant tout calcul : le protocole XLink,
+  une vingtaine d'allers-retours entre le moteur (dans son conteneur) et la clé, à environ une
+  milliseconde chacun — le trajet de Docker Desktop, pas l'USB ni le calcul (voir
+  [`protocoles.md`](protocoles.md), section 6). Un réseau petit ou rapide en est surtout fait :
+  un cinquième de YuNet.
+- **Les opérations élémentaires sont données** : 0,02 ms au plus pour une addition, une
+  multiplication, une racine, une sigmoïde sur `[1, 288]`, rien pour un remodelage.
+- **Ce qui coûte, ce sont les produits** : 0,08 ms pour 288×288, 0,47 ms pour la paire
+  288→768→288 du réseau d'avance d'un transformeur ; et un produit *par lots* à petit lot coûte
+  six fois le même calcul en rang 2 (0,51 ms pour six têtes d'un coup) : à éviter.
+- **Les couches minces ne paient pas.** Une convolution « depthwise » (un canal à la fois) coûte
+  plus qu'une convolution dense deux fois plus grosse : 0,07 ms contre 0,04 ms, à 8 canaux en
+  32×32. Les réseaux à convolutions séparables (MobileNet et compagnie) sont donc bien moins
+  efficaces ici que leur nombre d'opérations ne le laisse croire : ResNet-18 y traite dix fois
+  plus de multiplications par seconde que MobileNet v3 small.
 - **La haute résolution est chère** : la première couche de MobileNet, en 112×112, coûte à
   elle seule 3 ms.
 - **Une convolution 1×1 qui sort très peu de canaux** (les têtes de détection : 1, 4, 10
@@ -22,7 +31,8 @@ Mesuré bloc par bloc sur le matériel, à garder en tête avant de choisir un m
   remplace par un produit matriciel : YuNet y a gagné un facteur 5,5.
 
 En pratique : peu de couches, denses, une résolution modérée. Et toujours essayer sur la clé :
-le processeur du moteur accepte des réseaux que la clé calcule faux.
+le processeur du moteur accepte des réseaux que la clé calcule faux ; la clé simulée
+(`NCS1_MOCK=1`) dit si un modèle passe, pas s'il est exact.
 
 ## Modèles mesurés sur la clé
 
@@ -39,7 +49,14 @@ le processeur du moteur accepte des réseaux que la clé calcule faux.
 
 « Sur la clé » est le temps d'inférence mesuré côté moteur ; « bout à bout » comprend la
 capture, le décodage sur l'ordinateur et le dessin, sur les images d'essai. Les réseaux de
-classification mesurés sont dans le [README](../README.md#ce-qui-a-été-vérifié-sur-la-clé).
+classification mesurés sont dans le [README](../README.md#ce-qui-a-été-vérifie-sur-la-clé).
+
+Le 30 novembre 2026, les douze réseaux ImageNet, YuNet et YOLOv8n ont été repris (`bench/catalog.py`,
+journaux dans `results/2026-11-30/`) : même classe n°1 que onnxruntime sur trois photos pour les
+douze, cosinus des logits ≥ 0,9999 ; mêmes cadres que onnxruntime pour YuNet et YOLOv8n, à
+0,3 pixel près. Ce jour-là un entraînement de trente threads tournait sur le même processeur :
+les latences mesurées y sont 3 à 45 % plus élevées que dans le tableau ci-dessus (qui reste la
+référence, machine au repos).
 
 YOLOv8n en 224×224 perd un peu de précision par rapport à 320 (son étiquette pour le chien de
 la photo d'essai devient « chat » ; onnxruntime fait pareil). La taille minimale d'un visage

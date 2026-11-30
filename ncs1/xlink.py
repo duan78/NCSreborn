@@ -11,11 +11,10 @@ import struct
 import time
 
 from . import winusb
+from .usbproto import MOVIDIUS_VID, PID_BOOTLOADER, PID_FIRMWARE
 
 log = logging.getLogger("ncs1.xlink")
 
-MOVIDIUS_VID = 0x03E7
-PID_BOOTLOADER, PID_FIRMWARE = 0x2150, 0xF63B
 ENDPOINT_OUT, ENDPOINT_IN = 0x01, 0x81  # ceux qu'ouvre le moteur (PlatformData.c)
 HEADER = struct.Struct("<ii64sIII")  # identifiant, type, nom de flux, flux, taille, indicateurs
 PING_REQ, RESET_REQ, PING_RESP, RESET_RESP = 5, 6, 13, 14

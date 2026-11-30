@@ -53,6 +53,10 @@ des blocs de données dans la couche. `ncs1/ir.py` respecte ces règles :
 | La couche `Interpolate`, en plus proche voisin, ne retient l'échantillon d'ONNX que pour un agrandissement entier, ses deux axes à la fois : elle refuse un seul axe (« should be converted to Interp »), se trompe si un axe garde sa taille, et suit sa propre règle ailleurs. | Couche native dans ce seul cas ; ailleurs deux produits matriciels exacts (45 tailles vérifiées, sur la clé et sur le processeur). |
 | Le moteur nomme une sortie d'après sa couche, nettoyée des caractères qu'il n'admet pas, jamais d'après son tenseur. | La conversion écrit la correspondance dans `model.json` ; le client renomme les sorties. |
 | Après une session qui s'est mal passée, la clé peut rester en état firmware. | Toute session `Engine` la ramène d'elle-même au bootloader (redémarrage XLink) avant de démarrer ; `ncs1 reset` le fait à la main. |
+| Une addition à une constante **nulle** est éliminée, et le réseau qui n'avait qu'elle est refusé (« !sortedLayers.empty() »). | Rien à faire. Pour sonder la clé avec un réseau presque vide, une constante non nulle (`bench/transport.py`). |
+| Une **entrée de rang 2** remodelée en rang 3 est refusée : « AssertionFailed: output->usage() == DataUsage::Intermediate ». Le greffon tient la première dimension d'une entrée pour un lot ; le processeur du moteur accepte le réseau. | Le pas de décodage entre en `[1, 1, D]` (`ncs1.llm.step_model`). Un autotest qui passe sur CPU ne prouve rien : voir plus bas. |
+| Un produit **par lots** à petit lot coûte six fois le même calcul en rang 2 : `[6, 1, 48]` par `[48, 48]`, 0,51 ms ; `[1, 288]` par `[288, 288]`, 0,08 ms (`bench/anatomy.py`). | La rotation de position du pas de décodage se fait par un produit ordinaire à poids constant, par blocs diagonaux : un pas gagne 5 ms. |
+| Le conteneur restait vivant quand son client mourait sans avoir envoyé `shutdown`. | Un moteur, un client : le serveur s'arrête quand le client part, et le conteneur (`--rm`) rend la clé. |
 
 Une observation faite un premier jour — « un bootloader obtenu par redémarrage XLink refuse
 le firmware et la clé se bloque » — était fausse : c'était un compte d'octets nul, renvoyé par
@@ -83,20 +87,50 @@ Autour de cette boucle :
   `HardSwish` sont décomposés en multiplication, addition et bornage.
 - **Refus explicites** plutôt que des résultats faux : `LRN`, les opérations propres aux
   transformeurs, les formes dynamiques, les déconvolutions, le `Resize` anticrénelé en
-  rétrécissement. `ncs1 inspect` les annonce avant toute conversion.
+  rétrécissement, un `Split` en parts inégales. `ncs1 inspect` les annonce avant toute conversion.
+- **`Split` selon la norme** (corrigé le 30 novembre) : l'axe est toujours un attribut ; les tailles des
+  parts sont un attribut jusqu'à l'ensemble 12, une entrée facultative à partir de 13 (18 ajoute
+  `num_outputs`). Le convertisseur prenait ces tailles pour l'axe à partir de 18, et ne les lisait
+  pas de 13 à 17 — d'où des parts inégales acceptées comme égales.
+- **numpy 2** (corrigé le 30 novembre) : il refuse `float()` et `int()` sur un tableau d'un élément,
+  ce que faisaient quatre lectures de constantes scalaires (bornes de `Clip`, valeur d'un `Pad`,
+  axe d'un `Split`). Toutes passent par `scalar()` ; l'autotest passe avec numpy 1.26 comme avec 2.5.
+- **`device.onnx`** : à côté du réseau IR, la conversion écrit le graphe ONNX de ce que la clé
+  calcule (les nœuds laissés à la clé, pris à leurs sorties là où la coupure les donne à
+  l'ordinateur). C'est ce qu'exécute la clé simulée (`ncs1.mock`, `--device MOCK`,
+  `NCS1_MOCK=1`) : onnxruntime le calcule en flottant, entrées et sorties en demi-précision.
+  Le simulateur dit si un modèle passe et s'il est câblé juste, sans la clé ni Docker ; il ne
+  dit ni s'il est exact sur la clé, ni à quelle vitesse.
 
 ## Vérifier une modification
 
 ```
-ncs1 selftest --device CPU      # rapide, sans la clé
-ncs1 selftest --device MYRIAD   # la vérité : sur la clé elle-même
+ncs1 selftest --device MOCK       la conversion entière, sans la clé ni Docker (la clé simulée) — sous Linux comme sous Windows
+ncs1 selftest --device CPU        rapide, sans la clé (Docker) : le processeur du moteur
+ncs1 selftest --device MYRIAD     la vérité : sur la clé elle-même
 ```
 
-**Les deux sont nécessaires.** Le périphérique CPU du moteur accepte et calcule juste des
+**Les deux dernières sont nécessaires.** Le périphérique CPU du moteur accepte et calcule juste des
 réseaux que le greffon Myriad calcule faux (la moyenne au bourrage compté et la convolution fine
-en sont des exemples) : un autotest qui passe sur CPU ne prouve rien pour la clé. Chaque cas de
-l'autotest (`ncs1/selftest.py`) est un petit modèle ONNX d'une opération, comparé à
-onnxruntime ; un cas attendu comme refusé est compté en échec s'il est accepté.
+en sont des exemples) — et il en accepte que le greffon refuse (une entrée de rang 2 remodelée en
+rang 3) : un autotest qui passe sur CPU ne prouve rien pour la clé. Chaque cas de l'autotest
+(`ncs1/selftest.py`, 70 cas) est un petit modèle ONNX d'une opération, comparé à onnxruntime ;
+trois d'entre eux sont le réseau d'un pas de décodage (un texte, des têtes de mémoire groupées,
+huit textes d'un pas), comparés à une référence écrite en numpy (`reference_step`) ; un cas attendu
+comme refusé est compté en échec s'il est accepté.
+
+Sans la clé, le reste se vérifie aussi (`bench/`) : le modèle de langage contre sa référence en
+flottant (`llm_check.py --device MOCK`), le serveur au format OpenAI avec le client officiel
+(`server_check.py --device MOCK`), la page web (`web_check.py`), YuNet contre onnxruntime
+(`catalog.py --device MOCK --skip classification,objets`). C'est ce que lance la CI à chaque
+poussée (`.github/workflows/ci.yml`), sous Linux et sous Windows ; sous Linux seulement, où
+Docker est disponible, l'image se construit et le moteur réel passe l'autotest sur son processeur.
+
+Sur la clé, les scripts de `bench/` donnent les chiffres du README, et leurs journaux sont dans
+`results/` : `anatomy.py` (le prix de chaque sorte de couche), `transport.py` (où va le temps
+d'une inférence), `llm_check.py` (qualité et débits du modèle de langage), `catalog.py` (douze
+réseaux ImageNet, YuNet, YOLOv8n, contre onnxruntime et chronométrés), `endurance.py` (en continu),
+`server_check.py` (jusqu'à la mort du moteur, et la reprise).
 
 Pour situer une erreur dans un réseau réel, le découper : ne garder que les nœuds dont dépend
 une sortie intermédiaire, convertir ce tronçon et le comparer à onnxruntime, puis reculer la
@@ -108,14 +142,34 @@ essai repart d'une session `Engine` neuve.
 Pour aller plus loin, les réseaux de torchvision se comparent bien à onnxruntime : exporter
 en ONNX (opset 13, `dynamo=False`), puis `ncs1 check M.onnx` sur la clé.
 
+## Où va le temps d'une inférence
+
+Mesuré le 30 novembre 2026 (`bench/transport.py`, `bench/anatomy.py` ; le détail est dans
+[`protocoles.md`](protocoles.md), section 6). Un pas de décodage de TinyStories-15M, côté moteur :
+
+| | |
+|---|---|
+| Le prix fixe : une vingtaine d'allers-retours relais ↔ passerelle (le trajet Windows ↔ conteneur de Docker Desktop, 0,75 ms l'aller-retour) | 9 à 10 ms au repos, 12 à 25 sous charge |
+| Le calcul de la clé, à partir du prix de chaque couche (`bench/anatomy.py`) | ≈ 10 ms |
+| Les octets : 442 Ko à ≈ 150 Mo/s par l'USB | ≈ 3 ms |
+| Le reste : le temps que la clé met à répondre aux événements du protocole et à rendre ses résultats | ≈ 15 ms |
+
+Ce n'est donc pas « 0,12 ms par étage quel que soit son travail » : à ces tailles, une opération
+élémentaire coûte 0,02 ms au plus et un remodelage rien ; ce qui coûte, ce sont les produits
+(0,08 ms pour 288×288, 0,47 ms pour la paire 288→768→288 du réseau d'avance), les produits *par
+lots* (six fois plus : 0,51 ms pour six têtes d'un coup), les convolutions depthwise (0,07 ms
+contre 0,04 ms pour une convolution 3×3 dense de même taille à 8 canaux) — et surtout, pour un
+petit réseau, le prix fixe. YuNet à 47 ms, c'est un cinquième de trajet Docker.
+
 ## Limites connues
 
 - La clé calcule en FP16 : comptez jusqu'à 1 % d'écart sur les sorties d'un réseau profond.
-- Chaque étage coûte environ 0,12 ms quel que soit son travail, et une convolution
-  « depthwise » autant qu'une convolution dense quatre fois plus grosse : la clé est limitée
-  par son nombre de couches au moins autant que par ses calculs (voir
-  [`modeles.md`](modeles.md)).
+- Chaque inférence paie le prix fixe du protocole (9 à 10 ms au repos, 12 à 25 sous charge) : un réseau petit
+  ou rapide en est surtout fait. Les opérations élémentaires sont données ; les produits, surtout par lots,
+  coûtent (voir ci-dessus et [`modeles.md`](modeles.md)).
 - Une requête d'inférence à la fois ; la mémoire de la clé limite la taille des réseaux
-  (ResNet-50 y tient, rien de plus gros n'a été essayé).
-- Non vérifié : les exécutions de plusieurs heures, d'autres ports ou concentrateurs USB,
-  une autre machine.
+  (ResNet-50 y tient, et le 42 M de paramètres de TinyStories-42M : 27 M de poids de couches).
+- Non vérifié : les exécutions de plusieurs heures (voir `bench/endurance.py` et
+  `results/`), d'autres ports ou concentrateurs USB, une autre machine.
+- Le trajet Windows ↔ conteneur dépend de Docker Desktop (0,75 ms l'aller-retour ici au repos, jusqu'à 2,5 ms quand le processeur est occupé) : sur une
+  autre machine, ou avec un autre mode de réseau de WSL 2, le prix fixe change.

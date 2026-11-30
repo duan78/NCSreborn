@@ -10,6 +10,9 @@
  * Seules les fonctions synchrones sont rellement relayees : c'est tout ce dont le pilote
  * se sert. Le reste renvoie "non supporte", pour qu'un autre appelant echoue proprement.
  *
+ * Les petites ecritures sont acquittees d'avance (voir « Ecritures acquittees d'avance ») : une
+ * inference fait une vingtaine d'allers-retours jusqu'au relais, a environ une milliseconde chacun.
+ *
  * Compilation, avec les en-tetes de la libusb embarquee dans le moteur, sans la lier :
  *   gcc -O2 -std=gnu11 -fPIC -shared -I/usr/include/libusb-1.0 -o libusb_relay.so libusb_relay.c
  */
@@ -25,6 +28,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/time.h>
+#include <sys/uio.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -181,21 +185,29 @@ static int get_control_socket(void) {
     return fd;
 }
 
-/* Envoie une requete (en-tete puis donnees eventuelles) et lit la reponse.
+/* Envoie une requete (trame, en-tete et donnees d'un seul envoi) et lit la reponse.
    Renvoie le statut du relais ; *answer (a liberer) et sa taille, si demandes. */
-static int exchange(int fd, uint8_t op, const uint8_t *header, uint32_t header_length,
-                    const uint8_t *data, uint32_t data_length, uint8_t **answer, uint32_t *answer_length) {
-    uint8_t frame[5], reply[8];
-    if (answer) {
-        *answer = NULL;
-    }
-    if (answer_length) {
-        *answer_length = 0;
-    }
+static int send_request(int fd, uint8_t op, const uint8_t *header, uint32_t header_length,
+                        const uint8_t *data, uint32_t data_length) {
+    uint8_t frame[5];
+    struct iovec parts[3];
     frame[0] = op;
     put32(frame + 1, header_length + data_length);
-    if (send_all(fd, frame, sizeof(frame)) || send_all(fd, header, header_length) ||
-        (data_length && send_all(fd, data, data_length)) || recv_all(fd, reply, sizeof(reply))) {
+    parts[0].iov_base = frame;
+    parts[0].iov_len = sizeof(frame);
+    parts[1].iov_base = (void *)header;
+    parts[1].iov_len = header_length;
+    parts[2].iov_base = (void *)data;
+    parts[2].iov_len = data_length;
+    if (writev(fd, parts, data_length ? 3 : 2) != (ssize_t)(sizeof(frame) + header_length + data_length)) {
+        return -1;
+    }
+    return 0;
+}
+
+static int receive_reply(int fd, uint8_t **answer, uint32_t *answer_length) {
+    uint8_t reply[8];
+    if (recv_all(fd, reply, sizeof(reply))) {
         return LIBUSB_ERROR_OTHER;
     }
     int status = (int32_t)get32(reply);
@@ -222,22 +234,127 @@ static int exchange(int fd, uint8_t op, const uint8_t *header, uint32_t header_l
     return status;
 }
 
-/* Requete sur la connexion du fil d'execution courant, rouverte au besoin.
-   LIBUSB_ERROR_OTHER : le relais est injoignable ou la connexion a ete coupee. */
-static int ask(uint8_t op, const uint8_t *header, uint32_t header_length,
-               const uint8_t *data, uint32_t data_length, uint8_t **answer, uint32_t *answer_length) {
-    if (__atomic_load_n(&control_socket, __ATOMIC_ACQUIRE) < 0 && get_control_socket() < 0) {
+/* ---------------------------------------------------------------------------------------------- */
+/* Ecritures acquittees d'avance                                                                   */
+/* ---------------------------------------------------------------------------------------------- */
+/*
+ * Chaque aller-retour jusqu'au relais coute environ une milliseconde (le trajet Windows <-> conteneur), et une
+ * inference en fait une vingtaine : ecritures et lectures en alternance stricte. Une lecture ne peut pas etre
+ * anticipee, elle depend de la precedente ; une ecriture, si : le relais sert chaque connexion dans l'ordre, donc
+ * une petite ecriture peut etre declaree faite des qu'elle est partie, sa reponse etant lue avant celle de
+ * l'appel suivant. L'ordre sur le bus USB ne change pas ; une ecriture qui echoue est raportee a l'appel suivant.
+ * Les grosses ecritures (le firmware, 256 Ko a la fois) restent synchrones, comme avant.
+ */
+#define EARLY_MAX 65536u   /* octets : au-dela, l'ecriture attend sa fin */
+#define PENDING_MAX 64     /* ecritures acquittees d'avance en attente, par fil d'execution */
+
+static int early_writes = 1; /* NCSD_EARLY=0 : toute ecriture attend sa fin, comme avant */
+
+static __thread uint32_t pending_size[PENDING_MAX]; /* ce que chacune devait ecrire */
+static __thread unsigned pending_writes, pending_head;
+static __thread int pending_error;                  /* premiere erreur renconteree dans leurs reponses */
+
+/* Lit les reponses des ecritures acquittees d'avance ; renvoie LIBUSB_ERROR_OTHER si la connexion est coupee. */
+static int drain_writes(int fd) {
+    while (pending_writes > 0) {
+        uint8_t *body = NULL;
+        uint32_t length = 0, expected = pending_size[pending_head];
+        pending_head = (pending_head + 1) % PENDING_MAX;
+        pending_writes--;
+        int status = receive_reply(fd, &body, &length);
+        if (status == LIBUSB_ERROR_OTHER || status == LIBUSB_ERROR_NO_MEM) {
+            pending_writes = 0;
+            free(body);
+            return status;
+        }
+        uint32_t moved = length >= 4 ? get32(body) : 0; /* en ecriture, la reponse porte le compte d'octets */
+        free(body);
+        if (status < 0) {
+            if (pending_error == LIBUSB_SUCCESS) {
+                pending_error = status;
+            }
+        } else if (moved != expected && pending_error == LIBUSB_SUCCESS) {
+            pending_error = LIBUSB_ERROR_IO;
+            LOG("ecriture de %u octet(s) arretee a %u\n", expected, moved);
+        }
+    }
+    int status = pending_error;
+    pending_error = LIBUSB_SUCCESS;
+    return status;
+}
+
+/* Envoie une requete (en-tete puis donnees eventuelles) et lit la reponse : d'abord celles des ecritures
+   acquittees d'avance, puis la sienne. Renvoie le statut du relais ; *answer (a liberer) et sa taille, si demandes. */
+static int exchange(int fd, uint8_t op, const uint8_t *header, uint32_t header_length,
+                    const uint8_t *data, uint32_t data_length, uint8_t **answer, uint32_t *answer_length) {
+    if (answer) {
+        *answer = NULL;
+    }
+    if (answer_length) {
+        *answer_length = 0;
+    }
+    if (send_request(fd, op, header, header_length, data, data_length)) {
         return LIBUSB_ERROR_OTHER;
     }
-    if (worker_socket < 0 && (worker_socket = connect_relay()) < 0) {
-        return LIBUSB_ERROR_OTHER;
+    int early = drain_writes(fd); /* apres l'envoi : la requete part sans attendre ces reponses */
+    if (early == LIBUSB_ERROR_OTHER) {
+        return early;
     }
-    int status = exchange(worker_socket, op, header, header_length, data, data_length, answer, answer_length);
+    int status = receive_reply(fd, answer, answer_length);
     if (status == LIBUSB_ERROR_OTHER) {
-        close(worker_socket);
-        worker_socket = -1;
+        return status;
+    }
+    if (status == LIBUSB_SUCCESS && early != LIBUSB_SUCCESS) {
+        status = early; /* une ecriture precedente a echoue : le flux n'est pas sur */
     }
     return status;
+}
+
+/* Requete sur la connexion du fil d'execution courant, rouverte au besoin.
+   LIBUSB_ERROR_OTHER : le relais est injoignable ou la connexion a ete coupee. */
+static int worker_socket_get(void) {
+    if (__atomic_load_n(&control_socket, __ATOMIC_ACQUIRE) < 0 && get_control_socket() < 0) {
+        return -1;
+    }
+    if (worker_socket < 0 && (worker_socket = connect_relay()) < 0) {
+        return -1;
+    }
+    return worker_socket;
+}
+
+static void worker_socket_lost(void) {
+    close(worker_socket);
+    worker_socket = -1;
+    pending_writes = 0;
+    pending_error = LIBUSB_SUCCESS;
+}
+
+static int ask(uint8_t op, const uint8_t *header, uint32_t header_length,
+               const uint8_t *data, uint32_t data_length, uint8_t **answer, uint32_t *answer_length) {
+    int fd = worker_socket_get();
+    if (fd < 0) {
+        return LIBUSB_ERROR_OTHER;
+    }
+    int status = exchange(fd, op, header, header_length, data, data_length, answer, answer_length);
+    if (status == LIBUSB_ERROR_OTHER) {
+        worker_socket_lost();
+    }
+    return status;
+}
+
+/* Une petite ecriture, declaree faite des qu'elle est partie (voir plus haut) : LIBUSB_SUCCESS, ou une erreur. */
+static int ask_early(uint8_t op, const uint8_t *header, uint32_t header_length, const uint8_t *data, uint32_t data_length) {
+    int fd = worker_socket_get();
+    if (fd < 0) {
+        return LIBUSB_ERROR_OTHER;
+    }
+    if (send_request(fd, op, header, header_length, data, data_length)) {
+        worker_socket_lost();
+        return LIBUSB_ERROR_OTHER;
+    }
+    pending_size[(pending_head + pending_writes) % PENDING_MAX] = data_length;
+    pending_writes++;
+    return LIBUSB_SUCCESS;
 }
 
 /* En-tete commun : session, puis la poignee du peripherique. */
@@ -383,6 +500,8 @@ static int config_descriptor(const libusb_device *device, struct libusb_config_d
 __attribute__((constructor)) static void gateway_load(void) {
     const char *debug = getenv("NCSD_DEBUG");
     logging = debug && *debug && strcmp(debug, "0") != 0;
+    const char *early = getenv("NCSD_EARLY");
+    early_writes = !(early && strcmp(early, "0") == 0);
     /* Un identifiant par processus : le relais en deduit qui possede quels peripheriques. */
     session = ((uint64_t)(uint32_t)getpid() << 32) ^ (uint64_t)time(NULL) ^ ((uint64_t)clock() << 15);
     session *= 0x9E3779B97F4A7C15ull;
@@ -699,8 +818,19 @@ int libusb_bulk_transfer(libusb_device_handle *handle, unsigned char endpoint, u
         *p++ = endpoint;
         p = put32(p, timeout ? timeout : NO_TIMEOUT);
         put32(p, chunk);
-        int status = ask(incoming ? OP_BULK_IN : OP_BULK_OUT, header, sizeof(header), incoming ? NULL : data + total,
-                         incoming ? 0 : chunk, &answer, &answer_length);
+        int status;
+        if (!incoming && early_writes && chunk <= EARLY_MAX && pending_writes < PENDING_MAX) {
+            /* petite ecriture : declaree faite des qu'elle est partie (voir « Ecritures acquittees d'avance ») */
+            status = ask_early(OP_BULK_OUT, header, sizeof(header), data + total, chunk);
+            if (status < 0) {
+                *transferred = total;
+                return status == LIBUSB_ERROR_OTHER ? LIBUSB_ERROR_IO : status;
+            }
+            total += (int)chunk;
+            continue;
+        }
+        status = ask(incoming ? OP_BULK_IN : OP_BULK_OUT, header, sizeof(header), incoming ? NULL : data + total,
+                     incoming ? 0 : chunk, &answer, &answer_length);
         if (status < 0) {
             *transferred = total; /* libusb : en cas de delai depasse, ce qui est arrive reste compte */
             free(answer);

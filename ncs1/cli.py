@@ -12,6 +12,12 @@
   detect    [IMAGE...]          demonstration : detecte des objets (YOLOv8n), sur des images ou un flux
   faces     [IMAGE...]          demonstration : detecte des visages (YuNet), sur des images ou un flux
   llm       [MODELE] [DEBUT]    demonstration : un modele de langage (llama2.c) ecrit la suite d'un texte
+  serve     [--port 8472]       un serveur au format OpenAI (/v1/completions, /v1/chat/completions), qui suit la cle
+  web       [--port 8473]       une page pour essayer le modele de langage dans un navigateur
+  selftest                    batterie d'operations, onnxruntime contre le moteur
+
+--device CPU fait tourner n'importe quelle commande sur le processeur du moteur, sans la cle ;
+--device MOCK (ou NCS1_MOCK=1) sur la cle simulee, sans la cle ni Docker.
 
 La conversion et la verification demandent le paquet onnx (et onnxruntime pour la
 comparaison) ; le reste n'a besoin que de numpy et de Docker Desktop.
@@ -26,7 +32,6 @@ import tempfile
 
 import numpy as np
 
-from . import device
 from .client import ENGINE_IMAGE, Engine, EngineClosed
 
 PACKAGE = os.path.dirname(os.path.abspath(__file__))
@@ -70,7 +75,11 @@ def _target(args, target):
 
 def command_status(args):
     _prepare(args)
-    found = device.list()
+    from . import device  # Windows seulement : charge a la demande, pour que la ligne de commande s'importe partout
+    try:
+        found = device.list()
+    except OSError as error:
+        raise SystemExit(str(error))
     if not found:
         print("Aucune cle branchee.")
         return 1
@@ -90,7 +99,12 @@ def command_status(args):
 
 def command_reset(args):
     _prepare(args)
-    if not device.reset_to_bootloader():
+    from . import device
+    try:
+        revenue = device.reset_to_bootloader()
+    except OSError as error:
+        raise SystemExit(str(error))
+    if not revenue:
         print("La cle n'est pas revenue en etat bootloader : debrancher et rebrancher.")
         return 1
     print("Cle en etat bootloader. Si le moteur echoue ensuite a la demarrer, debrancher et rebrancher la cle.")
@@ -111,10 +125,15 @@ def command_devices(args):
 
 
 def command_build(args):
+    from . import mock
+    if mock.enabled(args.device):
+        print("Rien a construire : la cle simulee n'a besoin ni de Docker ni du moteur.")
+        return 0
     print("Construction de l'image %s : le moteur OpenVINO 2020.3.2 est telecharge une fois." % ENGINE_IMAGE)
     if subprocess.call(["docker", "build", "-f", os.path.join(PACKAGE, "docker", "Dockerfile"), "-t", ENGINE_IMAGE,
                         PACKAGE]) != 0:
         raise SystemExit("La construction a echoue : Docker Desktop est-il lance, l'hote est-il joignable ?")
+    from . import device
     try:
         print("Image construite. Firmware de la cle en place : %s." % device.ensure_firmware())
     except (OSError, subprocess.CalledProcessError) as error:
@@ -304,10 +323,17 @@ def command_faces(args):
 
 
 def _bilan_langage(modele):
+    """La ligne de compte rendu d'une generation : jetons, duree, debit."""
     dernier = modele.last
-    print("\n  [%d jetons en %.1f s : %.1f jetons/s, %.0f ms par pas cote moteur%s]" % (
-        dernier["tokens"], dernier["seconds"], dernier["tok_s"], dernier["ms"],
-        ", termine par le modele" if dernier["finished"] else ""), flush=True)
+    finis = dernier["finished"] if isinstance(dernier["finished"], list) else [dernier["finished"]]
+    if dernier["batch"] == 1:
+        print("\n  [%d jetons en %.1f s : %.1f jetons/s, %.0f ms par pas cote moteur%s]" % (
+            dernier["tokens"], dernier["seconds"], dernier["tok_s"], dernier["ms"],
+            ", termine par le modele" if finis[0] else ""), flush=True)
+        return
+    print("\n  [%d jetons en %.1f s sur %d textes (%d pas) : %.1f jetons/s cumules, %.0f ms par pas cote moteur, "
+          "%d termine(s) par le modele]" % (sum(dernier["tokens"]), dernier["seconds"], dernier["batch"], dernier["steps"],
+                                            dernier["tok_s"], dernier["ms"], sum(finis)), flush=True)
 
 
 def command_llm(args):
@@ -315,52 +341,93 @@ def command_llm(args):
     from . import llm
     for flux in (sys.stdout, sys.stderr):
         flux.reconfigure(encoding="utf-8", errors="replace")     # le texte du modele peut avoir des accents
-    cible = args.model
-    if args.output:
-        dossier = llm.export(cible, args.output, args.context)
-    elif os.path.isdir(cible) and os.path.isfile(os.path.join(cible, "llm.json")):
-        dossier = cible                                      # deja traduit : son llm.json dit le point de controle
-    else:
-        if cible == "tinystories15m":
-            cible = llm.fetch(*llm.TINYSTORIES, os.path.join(CACHE, "stories15M.bin"))
-        dossier = os.path.join(CACHE, "langage", "%s-%d" % (os.path.splitext(os.path.basename(cible))[0], args.context))
-        if not os.path.isfile(os.path.join(dossier, "llm.json")):
-            llm.export(cible, dossier, args.context)
-    tokenizer = args.tokenizer or llm.fetch(*llm.TOKENIZER, os.path.join(CACHE, "tokenizer.bin"))
+    # Le premier argument est le modele s'il le designe : un nom connu, un fichier, un dossier. Sinon c'est le
+    # debut du texte (le modele est alors TinyStories-15M).
+    mots = ([args.model] if args.model else []) + list(args.prompt)
+    est_modele = bool(mots) and (mots[0].lower() in llm.KNOWN or os.path.exists(mots[0]))
+    debut_mots = mots[1:] if est_modele else mots
+    dossier, vocabulaire = llm.prepare(mots[0] if est_modele else "tinystories15m", args.context, args.output, args.tokenizer)
 
-    def afficher(piece):
+    def ecrire(piece):
         print(piece, end="", flush=True)
 
     with _start(args) as engine:
-        modele = llm.LLM(engine, dossier, tokenizer=tokenizer)
-        print("# %s : %d couches, contexte de %d jetons, charge en %.1f s" % (
-            os.path.basename(dossier), modele.cfg["n_layers"], modele.context, modele.model.load_ms / 1000), flush=True)
-        if args.prompt:
-            debut = " ".join(args.prompt).replace("\\n", "\n")         # \n dans un argument : un saut de ligne
-            print(debut, end="", flush=True)
-            modele.generate(debut, args.tokens, args.temperature, args.seed, stream=afficher)
+        modele = llm.LLM(engine, dossier, tokenizer=vocabulaire)
+        guide = llm.load_guide(args.guide, modele)
+        charge = modele.load(args.variants)
+        print("# %s : %d couches, contexte de %d jetons%s, charge en %.1f s%s" % (
+            modele.name, modele.cfg["n_layers"], modele.context, " par pas de %d textes" % args.variants if args.variants > 1 else "",
+            charge.load_ms / 1000, " ; guide de decodage (/g)" if guide is not None else ""), flush=True)
+        if debut_mots:
+            debut = " ".join(debut_mots).replace("\\n", "\n")         # \n dans un argument : un saut de ligne
+            # des variantes d'un meme debut demandent un tirage : a temperature 0, elles seraient identiques
+            temperature = args.temperature or (0.8 if args.variants > 1 else 0.0)
+            if args.variants > 1:
+                textes = modele.generate_batch([debut] * args.variants, args.tokens, temperature, args.seed, args.top_k, guide)
+                for numero, texte in enumerate(textes, 1):
+                    print("\n--- variante %d ---%s%s" % (numero, debut, texte), flush=True)
+            else:
+                print(debut, end="", flush=True)
+                modele.generate(debut, args.tokens, temperature, args.seed, stream=ecrire, top_k=args.top_k, guide=guide)
             _bilan_langage(modele)
             return 0
-        print("# tapez le debut d'un texte (une ligne vide sort ; \\n fait un saut de ligne) ; temperature %g, %d jetons au plus"
-              % (args.temperature, args.tokens))
+
+        temperature, jetons, dernier, guide_actif = args.temperature, args.tokens, "", guide is not None
+        print("# tapez le debut d'un texte, le modele ecrit la suite ; une ligne vide ou /q sort")
+        print("# + continue le dernier texte, /t N la temperature, /s N le nombre de jetons%s ; \\n fait un saut de ligne ; "
+              "temperature %g, %d jetons au plus" % (", /g le guide de decodage" if guide is not None else "", temperature, jetons))
         while True:
             try:
                 ligne = input("> ").strip()
             except (EOFError, KeyboardInterrupt):
                 break
-            if not ligne:
+            if not ligne or ligne == "/q":
                 break
-            ligne = ligne.replace("\\n", "\n")
-            print(ligne, end="", flush=True)
-            modele.generate(ligne, args.tokens, args.temperature, None if args.temperature > 0 else args.seed, stream=afficher)
+            mots = ligne.split()
+            if mots[0] in ("/t", "/s") and len(mots) == 2:
+                try:
+                    temperature = float(mots[1]) if mots[0] == "/t" else temperature
+                    jetons = int(mots[1]) if mots[0] == "/s" else jetons
+                except ValueError:
+                    print("# %s attend un nombre" % mots[0])
+                    continue
+                print("# temperature %g" % temperature if mots[0] == "/t" else "# %d jetons au plus" % jetons)
+                continue
+            if ligne == "/g" and guide is not None:
+                guide_actif = not guide_actif
+                print("# guide de decodage %s" % ("actif" if guide_actif else "inactif"))
+                continue
+            texte = dernier if ligne == "+" else ligne.replace("\\n", "\n")
+            if ligne == "+" and not texte:
+                print("# rien a continuer")
+                continue
+            reste = modele.context - modele.count(texte)
+            if reste < 1:
+                print("# le texte remplit deja les %d jetons de contexte : en commencer un autre" % modele.context)
+                continue
+            print(texte, end="", flush=True)
+            dernier = texte + modele.generate(texte, min(jetons, reste), temperature, None if temperature > 0 else args.seed,
+                                              stream=ecrire, top_k=args.top_k, guide=guide if guide_actif else None)
             _bilan_langage(modele)
         return 0
+
+
+def command_serve(args):
+    _prepare(args)
+    from .server import serve
+    return serve(args)
+
+
+def command_web(args):
+    _prepare(args)
+    from .web import run
+    return run(args)
 
 
 COMMANDS = {"status": command_status, "reset": command_reset, "devices": command_devices, "build": command_build,
             "inspect": command_inspect, "convert": command_convert, "check": command_check, "bench": command_bench,
             "run": command_run, "classify": command_classify, "selftest": command_selftest,
-            "detect": command_detect, "faces": command_faces, "llm": command_llm}
+            "detect": command_detect, "faces": command_faces, "llm": command_llm, "serve": command_serve, "web": command_web}
 
 
 def main(argv=None):
@@ -411,18 +478,28 @@ def main(argv=None):
         "--filter", default="", help="ne lancer que les cas dont le nom contient ce texte")
     langage = sub.add_parser("llm", help="fait ecrire un modele de langage (point de controle llama2.c) sur la cle")
     langage.add_argument("model", nargs="?", default="tinystories15m",
-                         help="point de controle llama2.c (stories15M.bin) ou dossier deja traduit ; par defaut, "
-                              "TinyStories-15M, rapports une fois")
+                         help="tinystories15m, tinystories260k ou tinystories42m (rapportes une fois), un point de controle "
+                              "llama2.c, ou un dossier deja traduit ; par defaut, TinyStories-15M")
     langage.add_argument("prompt", nargs="*", help="le debut du texte ; rien pour une session")
-    langage.add_argument("--tokenizer", help="tokenizer.bin de llama2.c (par defaut : rapports une fois)")
+    langage.add_argument("--tokenizer", help="le vocabulaire (tokenizer.bin de llama2.c par defaut, rapports une fois)")
     langage.add_argument("--context", type=int, default=64, help="jetons de contexte du reseau traduit (defaut : 64 ; 256 au plus)")
     langage.add_argument("--tokens", type=int, default=80, help="le plus de jetons ecrits apres le debut")
     langage.add_argument("--temperature", type=float, default=0.0, help="0 : toujours la meme suite ; essayer 0.8")
+    langage.add_argument("--top-k", type=int, default=0, help="ne choisir que parmi les k meilleurs jetons (0 : tous ; essayer 40)")
     langage.add_argument("--seed", type=int, default=0, help="grain du tirage a temperature superieure a 0")
+    langage.add_argument("--variants", type=int, default=1, help="plusieurs suites du meme debut, ecrites d'un meme pas (2 a 32)")
+    langage.add_argument("--guide", help="un fichier Python dont guide(lm) rend un guide de decodage (voir ncs1.llm.load_guide)")
     langage.add_argument("--output", help="dossier du reseau traduit (traduit de nouveau)")
+    from .server import add_options
+    add_options(sub.add_parser("serve", help="un serveur au format OpenAI sur la cle (/v1/completions, /v1/chat/completions, /health)"))
+    page = sub.add_parser("web", help="une page pour essayer le modele de langage dans un navigateur")
+    add_options(page, port=8473)
+    page.add_argument("--presets", help="une liste JSON de {nom, debut} : des boutons qui remplissent la zone de texte "
+                                        "(le format de CoralTPU-Reborn, {name, prompt}, se lit aussi)")
     for command in sub.choices.values():
         command.add_argument("-v", "--verbose", action="store_true", help="journal detaille")
-        command.add_argument("--device", default="MYRIAD", choices=["MYRIAD", "CPU"], help="peripherique du moteur (defaut : la cle)")
+        command.add_argument("--device", default="MYRIAD", choices=["MYRIAD", "CPU", "MOCK"],
+                             help="peripherique du moteur (defaut : la cle ; MOCK : la cle simulee, sans Docker)")
     args = parser.parse_args(argv)
     return COMMANDS[args.command](args)
 

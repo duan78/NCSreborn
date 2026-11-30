@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Questions, résultats, idées
+    url: https://github.com/duan78/NCSreborn/discussions
+    about: Les Discussions du dépôt, pour tout ce qui n'est pas un bug.
+  - name: Le même modèle sur la clé Coral
+    url: https://github.com/duan78/CoralTPU-Reborn
+    about: Le projet jumeau : un point de contrôle llama2.c y écrit avec les mêmes outils d'entraînement et les mêmes guides de décodage.

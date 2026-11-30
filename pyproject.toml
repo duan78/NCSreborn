@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ncs1"
-version = "0.2.0"
-description = "Intel Neural Compute Stick 1 (Myriad 2) sur Windows : moteur, conversion de modeles, vision et modele de langage, sans privilege administrateur"
+version = "0.3.0"
+description = "Intel Neural Compute Stick 1 (Myriad 2) sur Windows : moteur, conversion de modeles, vision, modele de langage, serveur au format OpenAI et page web, sans privilege administrateur"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = ["numpy"]
@@ -18,6 +18,8 @@ keywords = ["intel", "movidius", "myriad", "neural-compute-stick", "ncs", "openv
 convert = ["onnx", "onnxruntime"]
 # demonstrations detect et faces : lecture de la camera et dessin
 demo = ["opencv-python"]
+# bench/server_check.py, avec le client officiel d'OpenAI
+openai = ["openai"]
 
 [project.scripts]
 ncs1 = "ncs1.cli:main"
@@ -26,7 +28,11 @@ ncs1 = "ncs1.cli:main"
 Homepage = "https://github.com/duan78/NCSreborn"
 
 [tool.setuptools]
-packages = ["ncs1"]
+# ncs1, et ses trois dossiers de donnees declares comme paquets : sans __init__.py, et leur nom etant un
+# identifiant Python, setuptools les tient pour des paquets oublies et s'en plaint a chaque installation
+packages = ["ncs1", "ncs1.data", "ncs1.docker", "ncs1.firmware"]
 
 [tool.setuptools.package-data]
-ncs1 = ["firmware/*.mvcmd", "data/*.txt", "docker/*"]
+"ncs1.data" = ["*.txt", "*.html"]
+"ncs1.docker" = ["*"]
+"ncs1.firmware" = ["*.mvcmd"]

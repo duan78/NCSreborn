@@ -19,8 +19,7 @@ import time
 
 import numpy as np
 
-from . import rpc, xlink
-from .relay import Relay
+from . import rpc
 
 log = logging.getLogger("ncs1.client")
 
@@ -99,16 +98,19 @@ class Model:
         outputs.update(zip([item.name for item in session.get_outputs()], session.run(None, feed)))
         return dict((name, outputs[name]) for name in self.outputs if name in outputs)
 
-    def _feed(self, inputs):
-        missing = [name for name in self.inputs if name not in inputs]
+    def _feed(self, inputs, rows=None, keep=()):
+        """Les entrees presentes, en tableaux numpy ; manque celle qui n'est donnee ni en entier, ni par une ligne
+        (rows), ni laissee telle que le moteur l'a (keep)."""
+        missing = [name for name in self.inputs if name not in inputs and not (rows and name in rows) and name not in keep]
         if missing:
             raise ValueError("entree(s) manquante(s) : %s" % ", ".join(missing))
-        return {name: np.asarray(inputs[name]) for name in self.inputs}
+        return {name: np.asarray(inputs[name]) for name in self.inputs if name in inputs}
 
-    def start(self, inputs, request=0):
+    def start(self, inputs, request=0, rows=None, keep=()):
         """Lance une inference sans attendre son resultat ; renvoie le numero de requete."""
         self._started[request] = inputs
-        self._engine.call("infer", tensors=self._feed(inputs), key=self.key, request=request, wait=False)
+        self._engine.call("infer", tensors=self._feed(inputs, rows, keep), key=self.key, request=request, wait=False,
+                          rows=rows, keep=list(keep))
         return request
 
     def wait(self, request=0):
@@ -116,9 +118,16 @@ class Model:
         payload, outputs = self._engine.call("wait", key=self.key, request=request)
         return self._finish(outputs, self._started.pop(request, {})), payload["ms"]
 
-    def infer(self, inputs):
-        """Inference bloquante ; renvoie (sorties, duree en ms sur le peripherique)."""
-        payload, outputs = self._engine.call("infer", tensors=self._feed(inputs), key=self.key)
+    def infer(self, inputs, rows=None, keep=()):
+        """Inference bloquante ; renvoie (sorties, duree en ms sur le peripherique).
+
+        rows : {entree : position} pour une entree donnee par une seule de ses lignes (le long de l'axe 1) ;
+        keep : les entrees laissees telles que le moteur les a eues a l'inference precedente. Le moteur garde
+        chaque entree d'un reseau d'une inference a la suivante : c'est la memoire d'un modele de langage
+        (ncs1.llm), dont 442 Ko par pas deviennent 7 Ko de Windows au moteur.
+        """
+        payload, outputs = self._engine.call("infer", tensors=self._feed(inputs, rows, keep), key=self.key, rows=rows,
+                                             keep=list(keep))
         return self._finish(outputs, inputs), payload["ms"]
 
     __call__ = infer
@@ -143,14 +152,22 @@ class Engine:
     """Le moteur : relais USB + conteneur + echange de messages. A utiliser avec `with`.
 
     Sans cle branchee, le moteur fonctionne quand meme sur son peripherique CPU : pratique
-    pour verifier un modele.
+    pour verifier un modele. Avec NCS1_MOCK=1 (ou device="MOCK"), c'est la cle simulee qui se
+    substitue a lui, sans Docker ni cle (ncs1.mock).
 
     recover : ramene la cle au bootloader si son firmware tourne encore (defaut).
+    env : variables d'environnement supplementaires du conteneur, par exemple
+    {"NCSD_EARLY": "0"} pour que la passerelle attende la fin de chaque ecriture (moins vite).
     """
 
-    def __init__(self, image=ENGINE_IMAGE, device="MYRIAD", relay_port=0, verbose=False, recover=True):
+    def __new__(cls, image=ENGINE_IMAGE, device="MYRIAD", **kwargs):
+        from . import mock
+        return super().__new__(mock.MockEngine if mock.enabled(device) else cls)
+
+    def __init__(self, image=ENGINE_IMAGE, device="MYRIAD", relay_port=0, verbose=False, recover=True, env=None):
         self.image, self.device = image, device
         self._relay_port, self._verbose, self._recover = relay_port, verbose, recover
+        self._env = dict(env or {})
         self._name = "ncs1-engine-%d" % os.getpid()
         self.relay = self._process = self._channel = None
         self._lock = threading.Lock()
@@ -159,15 +176,24 @@ class Engine:
         self._counter = 0
 
     def start(self):
-        if self._recover and self.device.upper().startswith("MYRIAD"):
-            # Le moteur ne prend qu'une cle en etat bootloader ; une cle laissee en etat firmware
-            # par une seance precedente doit donc etre ramenee.
-            xlink.ensure_bootloader()
-        self.relay = Relay(port=self._relay_port).start()
-        command = ["docker", "run", "--rm", "--name", self._name, "-p", "127.0.0.1::%d" % ENGINE_PORT,
-                   "-e", "NCSD_PORT=%d" % self.relay.port]
+        command = ["docker", "run", "--rm", "--name", self._name, "-p", "127.0.0.1::%d" % ENGINE_PORT]
+        if self.device.upper().startswith("MYRIAD"):
+            # La cle n'existe que sous Windows, ou WinUSB la pilote : le relais et son redemarrage ne se chargent
+            # qu'ici, et seulement pour elle. Sans la cle (le processeur du moteur, sous Linux aussi), rien de tout
+            # cela n'est importe.
+            from . import xlink
+            from .relay import Relay
+            if self._recover:
+                # Le moteur ne prend qu'une cle en etat bootloader ; une cle laissee en etat firmware
+                # par une seance precedente doit donc etre ramenee.
+                xlink.ensure_bootloader()
+            self.relay = Relay(port=self._relay_port).start()
+            command += ["-e", "NCSD_PORT=%d" % self.relay.port]
+        # Un moteur oublie du meme nom (un processus mort sans avoir rendu la cle) : on le retire d'abord.
+        subprocess.run(["docker", "rm", "-f", self._name], capture_output=True)
         if self._verbose:
             command += ["-e", "NCSD_DEBUG=1", "-e", "NCSD_TRACE=1"]
+        command += [part for item in sorted(self._env.items()) for part in ("-e", "%s=%s" % item)]
         command += [self.image]
         log.debug("lancement : %s", " ".join(command))
         try:

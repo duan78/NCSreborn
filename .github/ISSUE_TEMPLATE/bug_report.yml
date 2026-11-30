@@ -1,0 +1,47 @@
+name: Quelque chose ne marche pas
+description: "La clé ne répond pas, un modèle échoue, un chiffre paraît faux."
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: "Merci du signalement. Un seul processus à la fois sur la clé ; si elle ne répond plus (`ncs1 status` le dit), la débrancher et la rebrancher."
+  - type: dropdown
+    id: ou
+    attributes:
+      label: Où ça s'est arrêté
+      options:
+        - setup.cmd / ncs1 build
+        - ncs1 status / ncs1 devices (la clé n'est pas vue)
+        - la conversion d'un modèle (ncs1 convert, inspect, check)
+        - "une démonstration (classify, faces, detect)"
+        - "le modèle de langage (ncs1 llm)"
+        - "le serveur ou la page (ncs1 serve, ncs1 web)"
+        - autre chose
+    validations:
+      required: true
+  - type: textarea
+    id: quoi
+    attributes:
+      label: Ce qui s'est passé
+      description: La commande, ce que vous attendiez, ce qui est sorti.
+    validations:
+      required: true
+  - type: textarea
+    id: machine
+    attributes:
+      label: La machine
+      description: La clé, la version de Windows, le processeur, la version de Python, la version de Docker Desktop, le port USB.
+      placeholder: "Neural Compute Stick 1, Windows 11 build 26300, Ryzen AI Max+ 395, Python 3.12, Docker Desktop 29.8, port USB 3 de l'ordinateur"
+    validations:
+      required: true
+  - type: textarea
+    id: sortie
+    attributes:
+      label: La sortie
+      description: Les dernières lignes de ce que la commande a imprimé (avec -v pour le journal du moteur). Rien de privé : pas de corpus, pas de poids, pas de texte de votre cru.
+      render: shell
+  - type: textarea
+    id: modele
+    attributes:
+      label: Le modèle, s'il y en a un
+      description: Son nom ou son origine, la commande d'export, et ce que dit `ncs1 inspect`.

@@ -1,7 +1,10 @@
 """Autotest du convertisseur et du moteur : petits modeles ONNX d'une operation chacun,
-onnxruntime contre le moteur. Demandent les paquets onnx et onnxruntime.
+onnxruntime contre le moteur, puis le reseau d'un pas de decodage contre une reference numpy.
+Demandent les paquets onnx et onnxruntime.
 
-    python -m ncs1 selftest --device MYRIAD     (ou CPU, sans la cle)
+    python -m ncs1 selftest --device MYRIAD     (la verite : sur la cle elle-même)
+    python -m ncs1 selftest --device CPU        (le processeur du moteur, sans la cle : Docker)
+    python -m ncs1 selftest --device MOCK       (la cle simulee : ni cle ni Docker)
     python -m ncs1 selftest conv                (restreint aux cas contenant « conv »)
 
 Chaque cas est annonce exact (accord avec onnxruntime au FP16 pres) ou « non pris en charge »
@@ -25,7 +28,7 @@ from .onnx_to_ir import Unsupported, convert as convert_model
 OPSET = 15  # HardSwish (14), Resize par tailles (13), Split sans attribut num_outputs (18)
 OPSET_ANTIALIAS = 18  # attribut antialias de Resize
 APPROXIMATE = set()  # repères des cas d'écart attendu, signalé à la conversion (aucun aujourd'hui)
-REFUSED = {"lrn", "resize_antialias", "erf_middle"}  # opérations déclarées non prises en charge
+REFUSED = {"lrn", "resize_antialias", "erf_middle", "split_inegal"}  # opérations déclarées non prises en charge
 CASES = []
 OUTPUT_TYPES = {"classe": TensorProto.INT64, "rangs": TensorProto.INT64}  # sorties entieres des cas de post-traitement
 
@@ -368,9 +371,43 @@ def _():
     return [node("Pad", ["x", "p"], ["y"])], [tensor("p", np.array([0, 0, 1, 1, 0, 0, 2, 2], np.int64))], {"x": image((1, 3, 5, 4))}
 
 
-@case("split")
+@case("split", 12)
 def _():
+    # ensemble 12 : l'axe et les tailles des parts sont des attributs
     return [node("Split", ["x"], ["a", "b"], axis=1)], [], {"x": image((1, 4, 6, 6))}
+
+
+@case("split_tailles_entree", 13)
+def _():
+    # ensemble 13 et plus : les tailles des parts sont une entree (l'export de PyTorch la donne meme quand elles sont egales)
+    return [node("Split", ["x", "s"], ["a", "b"], axis=1)], [tensor("s", np.array([2, 2], np.int64))], {"x": image((1, 4, 6, 6))}
+
+
+@case("split_sans_tailles_18", 18)
+def _():
+    # ensemble 18 : sans les tailles, num_outputs dit le nombre de parts egales
+    return [node("Split", ["x"], ["u", "v"], axis=1, num_outputs=2)], [], {"x": image((1, 4, 6, 6))}
+
+
+@case("split_inegal", 13)
+def _():
+    # des parts inegales : refuse, plutot que de partager en parts egales
+    return [node("Split", ["x", "s"], ["a", "b"], axis=1)], [tensor("s", np.array([1, 3], np.int64))], {"x": image((1, 4, 6, 6))}
+
+
+@case("pad_valeur")
+def _():
+    # un bourrage d'une valeur non nulle, donnee par une constante : un scalaire sous forme de tableau d'un element
+    return [node("Pad", ["x", "p", "v"], ["y"])], \
+        [tensor("p", np.array([0, 0, 1, 1, 0, 0, 0, 0], np.int64)), tensor("v", np.array([2.5], np.float32))], {"x": image((1, 3, 5, 4))}
+
+
+@case("pad_constante_plie")
+def _():
+    # un bourrage dont l'entree est une constante : evalue a la conversion (onnx_fold), valeur non nulle comprise
+    return [node("Pad", ["c", "p", "v"], ["padded"]), node("Add", ["x", "padded"], ["y"])], \
+        [tensor("c", image((1, 3, 6, 4))), tensor("p", np.array([0, 0, 0, 0, 0, 0, 0, 1], np.int64)),
+         tensor("v", np.array([1.5], np.float32))], {"x": image((1, 3, 6, 5))}
 
 
 @case("slice_channels")
@@ -409,6 +446,86 @@ def _():
     return [node("LRN", ["x"], ["y"], size=5, alpha=1e-4, beta=0.75, bias=1e-4)], [], {"x": image()}
 
 
+# *** le reseau d'un pas de decodage (ncs1.llm), contre une reference ecrite en numpy ***
+
+STEPS = [("pas_un_texte", 1, 4), ("pas_tetes_groupees", 1, 2), ("pas_huit_textes", 8, 2)]
+# (nom, textes par pas, tetes de memoire pour 4 de question) : ce que l'attention demande au greffon, en situation
+
+
+def _rms(x, weight):
+    return x / np.sqrt(np.mean(x * x, axis=-1, keepdims=True) + 1e-5) * weight
+
+
+def _softmax(x):
+    e = np.exp(x - x.max(axis=-1, keepdims=True))
+    return e / e.sum(axis=-1, keepdims=True)
+
+
+def reference_step(cfg, w, context, batch, feeds):
+    """Un pas de decodage en numpy, en double : ce que llama2.c calcule (run.c) pour un jeton par texte, la
+    memoire de chaque couche etant donnee. Ecrit a part du reseau ONNX (ncs1.llm.step_model), pour le verifier."""
+    dim, heads, memory = cfg["dim"], cfg["n_heads"], cfg["n_kv_heads"]
+    hd, repeat = dim // heads, heads // memory
+    x = feeds["x"][0].astype(np.float64)                    # [B, dim]
+    cos, sin = feeds["cos"][0, 0].astype(np.float64), feeds["sin"][0, 0].astype(np.float64)
+    mask = feeds["masque"][0, 0].astype(np.float64)         # [T+1]
+
+    def rope(v):                                            # v [N, hd] : les paires (2j, 2j+1), comme llama2.c
+        tourne = np.stack([-v[:, 1::2], v[:, 0::2]], axis=-1).reshape(v.shape)
+        return v * cos + tourne * sin
+
+    out = {}
+    for layer in range(cfg["n_layers"]):
+        p = "layers.%d." % layer
+        att, ffn = p + "attention.", p + "feed_forward."
+        h = _rms(x, w[p + "attention_norm.weight"])
+        q = rope((h @ w[att + "wq.weight"].T).reshape(batch * heads, hd)).reshape(batch * memory, repeat, hd)
+        k = rope((h @ w[att + "wk.weight"].T).reshape(batch * memory, hd))
+        v = (h @ w[att + "wv.weight"].T).reshape(batch * memory, hd)
+        K = np.concatenate([feeds["K%d" % layer].astype(np.float64), k[:, None]], axis=1)  # [B*Hm, T+1, hd]
+        V = np.concatenate([feeds["V%d" % layer].astype(np.float64), v[:, None]], axis=1)
+        scores = q @ K.transpose(0, 2, 1) / np.sqrt(hd) + mask                  # [B*Hm, r, T+1]
+        a = (_softmax(scores) @ V).reshape(batch, dim)
+        x = x + a @ w[att + "wo.weight"].T
+        h = _rms(x, w[p + "ffn_norm.weight"])
+        porte = h @ w[ffn + "w1.weight"].T
+        x = x + (porte / (1.0 + np.exp(-porte)) * (h @ w[ffn + "w3.weight"].T)) @ w[ffn + "w2.weight"].T
+        out["k%d" % layer], out["v%d" % layer] = k[:, None], v[:, None]
+    out["h"] = x[None]
+    return out
+
+
+def step_network(memory):
+    """Un petit transformeur aleatoire, a `memory` tetes de memoire pour 4 de question : (configuration, poids par
+    nom llama2.c, contexte)."""
+    cfg = dict(dim=16, hidden_dim=32, n_layers=2, n_heads=4, n_kv_heads=memory, vocab_size=64, max_context=16)
+    rng, w = np.random.default_rng(5), {}
+    for layer in range(cfg["n_layers"]):
+        p = "layers.%d." % layer
+        w[p + "attention_norm.weight"], w[p + "ffn_norm.weight"] = np.ones(16, np.float32), np.ones(16, np.float32)
+        for name, rows in (("wq", 16), ("wk", memory * 4), ("wv", memory * 4), ("wo", 16)):
+            w[p + "attention." + name + ".weight"] = (rng.standard_normal((rows, 16)) / 4).astype(np.float32)
+        for name in ("w1", "w3"):
+            w[p + "feed_forward." + name + ".weight"] = (rng.standard_normal((32, 16)) / 4).astype(np.float32)
+        w[p + "feed_forward.w2.weight"] = (rng.standard_normal((16, 32)) / 6).astype(np.float32)
+    return cfg, w, 8
+
+
+def step_feeds(cfg, context, batch):
+    """Les entrees du pas, comme LLM.step les donne : un jeton par texte, la position, la memoire, un masque qui
+    ferme la moitie du contexte."""
+    hd, rows = cfg["dim"] // cfg["n_heads"], batch * cfg["n_kv_heads"]
+    rng = np.random.default_rng(6)
+    feeds = dict(x=rng.uniform(-1, 1, (1, batch, cfg["dim"])).astype(np.float32),
+                 cos=rng.uniform(-1, 1, (1, 1, hd)).astype(np.float32), sin=rng.uniform(-1, 1, (1, 1, hd)).astype(np.float32))
+    feeds["masque"] = np.zeros((1, 1, context + 1), np.float32)
+    feeds["masque"][0, 0, context // 2:context] = -1e4
+    for layer in range(cfg["n_layers"]):
+        for nom in ("K", "V"):
+            feeds[nom + str(layer)] = rng.uniform(-1, 1, (rows, context, hd)).astype(np.float32)
+    return feeds
+
+
 def build(name, builder):
     nodes, initializers, feeds = builder()
     inputs = [helper.make_tensor_value_info(key, TensorProto.FLOAT, list(value.shape)) for key, value in feeds.items()]
@@ -442,10 +559,45 @@ def run(device="MYRIAD", wanted="", verbose=False):
                         print("%-24s refuse, comme attendu (%s)" % (name, error))
                 elif _compare(engine, model, feeds, folder, name, verbose) != "ok":
                     failures += 1
+            for name, batch, memory in STEPS:  # le reseau d'un pas de decodage, contre sa reference numpy
+                if wanted and wanted not in name:
+                    continue
+                attempted += 1
+                if _compare_step(engine, name, batch, memory, folder, verbose) != "ok":
+                    failures += 1
     finally:
         shutil.rmtree(folder, ignore_errors=True)
     print("%d cas sur %d en echec." % (failures, attempted))
     return failures
+
+
+def _compare_step(engine, name, batch, memory, folder, verbose):
+    """Charge le reseau du pas d'un cas et le compare a sa reference numpy ; renvoie « ok » ou « echec »."""
+    from . import llm
+    cfg, w, context = step_network(memory)
+    model, feeds = llm.step_model(cfg, w, context, batch), step_feeds(cfg, context, batch)
+    expected = reference_step(cfg, w, context, batch, feeds)
+    try:
+        converted = convert_model(model, folder + "/" + name)
+        loaded = engine.load(converted.directory, key=name)
+        outputs, ms = loaded.infer(feeds)
+        loaded.unload()
+    except Exception as error:  # noqa: BLE001 - chaque cas est rapporte
+        if verbose:
+            traceback.print_exc()
+        print("%-24s ECHEC   %s: %s" % (name, type(error).__name__, str(error)[:160]))
+        return "echec"
+    worst, cosine, deviation = 0.0, 1.0, 0.0
+    for out, reference in expected.items():
+        got = np.asarray(outputs[out], np.float64).ravel()
+        reference = reference.ravel()
+        deviation = max(deviation, float(np.abs(got - reference).max()))
+        worst = max(worst, float(np.abs(got - reference).max()) / (float(np.abs(reference).max()) + 1e-6))
+        cosine = min(cosine, float(got @ reference / (np.linalg.norm(got) * np.linalg.norm(reference) + 1e-12)))
+    good = worst < 0.02 and cosine > 0.999
+    print("%-24s %-11s ecart max %.4f (%.2f %% du maximum), cosinus %.5f, %.1f ms  [%s ; reference numpy, %d texte(s), %d tetes de memoire pour %d de question]" % (
+        name, "exact" if good else "ECART", deviation, 100 * worst, cosine, ms, converted, batch, memory, cfg["n_heads"]))
+    return "ok" if good else "echec"
 
 
 def _compare(engine, model, feeds, folder, name, verbose):
@@ -482,7 +634,7 @@ def _compare(engine, model, feeds, folder, name, verbose):
 def main(argv=None):
     import argparse
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--device", default="MYRIAD", choices=["MYRIAD", "CPU"])
+    parser.add_argument("--device", default="MYRIAD", choices=["MYRIAD", "CPU", "MOCK"])
     parser.add_argument("--filter", default="", help="ne lancer que les cas dont le nom contient ce texte")
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args(argv)

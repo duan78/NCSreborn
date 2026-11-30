@@ -1,0 +1,51 @@
+# Ce qui se vérifie sans la clé, sur toute machine : que tout fichier Python compile, le convertisseur (70 cas, la
+# clé simulée jouée par onnxruntime), le modèle de langage contre sa référence en flottant, le serveur au format
+# OpenAI (avec le client officiel d'OpenAI), la page web, YuNet contre onnxruntime ; puis, là où Docker est
+# disponible, l'image du moteur se construit et le moteur réel passe l'autotest sur son processeur (l'image
+# officielle d'Intel, 0,5 Go à télécharger). Les modules de la clé (WinUSB, relais) ne se chargent que pour elle :
+# tout le reste s'importe et tourne sous Linux comme sous Windows. Le reste demande la clé : il se mesure avec les
+# scripts de bench/, un processus à la fois, et les journaux sont dans results/.
+name: ci
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+jobs:
+  sans-la-cle:
+    name: "Sans la clé, ${{ matrix.os }}"
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash            # le même shell, et le même arrêt sur erreur, sur les deux systèmes
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: paquets
+        run: |
+          python -m pip install -q --upgrade pip
+          python -m pip install -q -e ".[convert,openai]"
+          python -m pip install -q opencv-python-headless   # bench/catalog.py lit les photos ; sans interface, sous Linux aussi
+      - name: tout fichier Python compile
+        run: python -m compileall -q ncs1 bench
+      - name: le convertisseur, la clé simulée (70 cas, onnxruntime contre le simulateur)
+        run: python -m ncs1 selftest --device MOCK
+      - name: le modèle de langage contre sa référence en flottant
+        run: python bench/llm_check.py --device MOCK --models tinystories15m --rapide
+      - name: le serveur au format OpenAI, avec le client officiel
+        run: python bench/server_check.py --device MOCK
+      - name: la page web
+        run: python bench/web_check.py --device MOCK
+      - name: YuNet contre onnxruntime
+        run: python bench/catalog.py --device MOCK --skip classification,objets
+      - name: l'image du moteur se construit (Dockerfile, passerelle, serveur)
+        if: runner.os == 'Linux'
+        run: python -m ncs1 build
+      - name: le moteur réel, sur son processeur (70 cas)
+        if: runner.os == 'Linux'
+        run: python -m ncs1 selftest --device CPU

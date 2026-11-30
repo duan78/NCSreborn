@@ -1,0 +1,32 @@
+# py -3.12 bench/catalog.py --device MYRIAD  —  2026-11-30 15:22:49
+Modeles de vision sur MYRIAD ; moteur 2020.3.2-3506-c35b42b1d89-releases/2020/3 ; 3 image(s) d'essai : bird.jpg, cat_720p.jpg, grace_hopper.jpg
+
+Classification ImageNet (torchvision, poids IMAGENET1K_V1) : compare a onnxruntime sur un bruit et sur 3 image(s) ; latence cote moteur, 30 inferences
+reseau               Millions couches  cosinus    ecart  classe n°1       ms   img/s
+mobilenet_v3_small       2.5    430  0.99999    0.44 %  oui oui oui     48.1    20.8
+shufflenet_v2_x0_5       1.4    436  0.99998    0.57 %  oui oui oui     44.7    22.4
+mnasnet0_5               2.2    279  0.99997    0.61 %  oui oui oui     51.3    19.5
+squeezenet1_1            1.2    154  1.00000    0.26 %  oui oui oui     55.8    17.9
+mobilenet_v2             3.5    266  0.99997    0.82 %  oui oui oui     69.5    14.4
+shufflenet_v2_x1_0       2.3    436  1.00000    0.29 %  oui oui oui     71.9    13.9
+efficientnet_b0          5.3    516  0.99990    1.48 %  oui oui oui    108.9     9.2
+resnet18                11.7    115  1.00000    0.18 %  oui oui oui    116.6     8.6
+googlenet                6.6    355  0.99997    0.56 %  oui oui oui    137.8     7.3
+resnet50                25.5    287  1.00000    0.23 %  oui oui oui    231.9     4.3
+densenet121              8.0    802  0.99998    0.45 %  oui oui oui    218.3     4.6
+inception_v3            23.8    552  0.99999    0.68 %  oui oui oui    336.0     3.0
+
+Visages, YuNet (OpenCV Zoo), 3 image(s) : sorties brutes contre onnxruntime, image par image (la sortie la moins conforme : son nom, son cosinus, le maximum absolu de la reference) ; detections decodees comme ncs1 le fait ; latence cote moteur, 30 inferences
+YuNet 320x320  obj_32 0.9999 (max 0.043) | obj_16 0.7165 (max 0.000) | obj_8 0.9979 (max 0.074)
+               0/0/1 detections, memes cadres, ecart 0.09 px ; 67.0 ms par inference, 14.9 img/s
+YuNet 480x320  obj_32 0.9999 (max 0.182) | obj_16 0.8145 (max 0.000) | obj_8 0.9991 (max 0.004)
+               0/0/1 detections, memes cadres, ecart 0.19 px ; 85.9 ms par inference, 11.6 img/s
+YuNet 640x640  obj_16 0.9958 (max 0.002) | obj_16 0.8324 (max 0.000) | obj_16 0.9959 (max 0.004)
+               0/0/1 detections, memes cadres, ecart 0.19 px ; 194.2 ms par inference, 5.2 img/s
+
+Objets, YOLOv8n (80 classes COCO), 3 image(s) : sorties brutes contre onnxruntime, image par image (la sortie la moins conforme : son nom, son cosinus, le maximum absolu de la reference) ; detections decodees comme ncs1 le fait ; latence cote moteur, 30 inferences
+YOLOv8n 224    output0 1.0000 (max 211.948) | output0 1.0000 (max 173.118) | output0 1.0000 (max 220.252)
+               1/1/2 detections, memes cadres, ecart 0.27 px ; 108.2 ms par inference, 9.2 img/s
+YOLOv8n 320    output0 1.0000 (max 302.456) | output0 1.0000 (max 319.660) | output0 1.0000 (max 317.456)
+               1/2/2 detections, memes cadres, ecart 0.25 px ; 177.3 ms par inference, 5.6 img/s
+exit=0

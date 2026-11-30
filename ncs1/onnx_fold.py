@@ -101,7 +101,8 @@ def _pad(values, attrs, opset):
     if attrs.get("mode", "constant") != "constant":
         raise NotEvaluated("Pad de mode %s" % attrs["mode"])
     widths = [(int(before), int(after)) for before, after in zip(pads[:rank], pads[rank:2 * rank])]
-    return np.pad(values[0], widths, constant_values=float(value))
+    # une constante scalaire : un tableau d'un element, que numpy 2 refuse de convertir par float()
+    return np.pad(values[0], widths, constant_values=float(value.item() if isinstance(value, np.ndarray) else value))
 
 
 def _axes_of(values, attrs):

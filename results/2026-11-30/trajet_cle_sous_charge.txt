@@ -1,0 +1,10 @@
+# bench/transport.py --device MYRIAD  (pendant le second entrainement de trente threads : machine occupee)  —  2026-11-30 16:23:45
+Moteur 2020.3.2-3506-c35b42b1d89-releases/2020/3 (MYRIAD)
+Aller-retour Windows -> moteur, sans calcul : 2.45 ms a vide ; 7 ko : +-0.5 ms  221 ko : +0.9 ms  442 ko : +5.3 ms  1769 ko : +20.8 ms  7078 ko : +128.1 ms
+Reseau d'une seule couche, cote moteur : min 14.2, mediane 25.0, moyenne 30.7, max 186.3 ms. Ce qu'il coute est le prix fixe d'une inference : le protocole XLink (une vingtaine d'allers-retours par le relais) et ses octets.
+Un pas de decodage de TinyStories-15M (contexte 64), en mediane sur 60 pas : 65.9 ms, dont
+  moteur (protocole, octets vers la cle, calcul de la cle, resultats) : 58.6 ms
+  trajet de Windows au moteur et retour, preparation comprise       : 7.3 ms
+  choix du jeton sur l'ordinateur                                   : 0.03 ms
+  (min du moteur 41.7 ms, max 102.8 ms)
+exit=0

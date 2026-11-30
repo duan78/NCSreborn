@@ -1,0 +1,20 @@
+# py -3.12 bench/anatomy.py --device MYRIAD --runs 100  —  2026-11-30 15:32:01
+Moteur 2020.3.2-3506-c35b42b1d89-releases/2020/3 ; 50 repetitions ; 100 inferences mesurees par reseau
+operation (en chaine, a valeurs bornees)                                couches IR    1 fois    N fois    par bloc
+ajout                                                                           99     9.9 ms     9.6 ms   -0.007 ms
+multiplication                                                                  99    10.3 ms    10.6 ms    0.007 ms
+division                                                                        99     9.5 ms    10.2 ms    0.016 ms
+racine                                                                          50     9.8 ms    10.2 ms    0.007 ms
+sigmoid                                                                         50     9.8 ms     9.5 ms   -0.006 ms
+matmul 288x288                                                                  99    10.0 ms    13.9 ms    0.079 ms
+matmul 288x768 et retour (2 couches)                                           197     9.4 ms    32.5 ms    0.472 ms
+remodelage 1x1x288 -> 6x1x48 -> 1x1x288, puis ajout (4 couches)                295     9.8 ms    10.2 ms    0.009 ms
+norme rms (6 couches)                                                          442     9.5 ms    19.5 ms    0.204 ms
+attention : concat, transpose, produit, softmax, concat, produit               344     9.5 ms    22.5 ms    0.266 ms
+produit par lots 6x[1,48]x[48,48] (rotation d'une position, 2 remodelages compris)         295     9.7 ms    34.6 ms    0.508 ms
+convolution 1x1, 8 canaux, 32x32                                               295    10.2 ms    13.3 ms    0.062 ms
+convolution depthwise 3x3, 8 canaux, 32x32                                      99    10.1 ms    13.5 ms    0.069 ms
+convolution 3x3, 8 canaux, 32x32                                                99    10.0 ms    12.0 ms    0.042 ms
+
+Le premier reseau, une seule fois : 9.9 ms, dont un bloc -0.007 ms. Le reste, environ 9.9 ms, est le prix fixe d'une inference : le protocole (une vingtaine d'allers-retours USB, par le relais) et les octets.
+exit=0

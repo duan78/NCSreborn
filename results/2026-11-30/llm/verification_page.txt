@@ -1,0 +1,12 @@
+# py -3.12 bench/web_check.py --device MYRIAD --log C:/Users/<compte>/Downloads/NCSreborn-main/results/2026-11-30/llm/page.log  —  2026-11-30 15:18:48
+REUSSI  la page est servie, moteur pret: {"model": "tinystories15m-ncs1", "device": "Intel Neural Compute Stick 1 (Myriad 2)", "presets": ["Le parc", "Un chien"]}
+REUSSI  / donne la page (html, en francais): 9894 octets
+REUSSI  /presets : les deux formats de fichier se lisent: [{"name": "Le parc", "prompt": "One day, Lily went to the |"}, {"name": "Un chien", "prompt": "There was a dog named |"}]
+REUSSI  /health nomme les préréglages: ['Le parc', 'Un chien']
+REUSSI  une suite au fil de l'eau : le texte connu, morceau par morceau, puis la fin: 26 evenements, ', there was a little girl named Lily. She loved to', 13.6 jetons/s
+REUSSI  trois variantes d'un meme pas : trois lignes ecrites, un compte rendu cumule: 37 evenements, [12, 12, 12] jetons en 8.141 s, 4.4 jetons/s cumules
+REUSSI  /health dit que la cle est libre apres
+REUSSI  une route inconnue repond 404
+REUSSI  un debut vide est refuse avec 400: 400
+REUSSI
+exit=0

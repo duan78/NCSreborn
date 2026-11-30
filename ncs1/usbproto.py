@@ -25,6 +25,10 @@ NAMES = {OP_ATTACH: "attach", OP_LIST: "list", OP_OPEN: "open", OP_CLOSE: "close
 PROTOCOL_VERSION = 1
 NO_TIMEOUT = 0xFFFFFFFF  # delai infini (libusb : timeout 0)
 
+# Identifiants de la cle, dans ses deux etats : ce module n'appelle rien de Windows, il est importe partout
+MOVIDIUS_VID = 0x03E7
+PID_BOOTLOADER, PID_FIRMWARE = 0x2150, 0xF63B
+
 # Entete d'une liste de peripheriques, puis par entree : vid, pid, revision, bus, adresse, nb ports, ports,
 # taille de l'identifiant d'instance + identifiant, taille du descripteur de peripherique + descripteur,
 # taille du descripteur de configuration + descripteur.

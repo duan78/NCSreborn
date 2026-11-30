@@ -1,0 +1,33 @@
+# py -3.12 bench/llm_check.py --device MYRIAD  —  2026-11-30 15:28:42
+Modele de langage sur MYRIAD ; reference : le meme reseau du pas en flottant (onnxruntime)
+
+== stories15M : 6 couches, 288 dimensions, contexte de 64 jetons
+Glouton, 6 amorces de 60 jetons : 330 jetons sur 340 identiques a la reference (97 %) ; divergence au jeton 51; identiques; identiques; identiques; identiques; identiques
+Perplexite de 4 textes : 0.811 nats par jeton sur la cle, 0.810 en flottant : ecart de +0.001
+Logits sur une trajectoire reelle : ecart relatif maximal de 1.99 % a la reference
+Debit, un texte : 22.0 jetons/s (38 ms par pas cote moteur, charge en 1.7 s)
+Par taille de contexte (un texte de 60 jetons au plus) :
+  contexte  32 : 30 ms par pas cote moteur, 25.8 jetons/s bout a bout
+  contexte  64 : 38 ms par pas cote moteur, 22.0 jetons/s bout a bout
+  contexte 128 : 39 ms par pas cote moteur, 21.2 jetons/s bout a bout
+  contexte 256 : 52 ms par pas cote moteur, 16.4 jetons/s bout a bout
+Par nombre de textes d'un meme pas (contexte 64, 60 jetons chacun) :
+   1 texte(s) :  38 ms par pas,  21.6 jetons/s cumules
+   2 texte(s) :  59 ms par pas,  28.6 jetons/s cumules
+   4 texte(s) : 100 ms par pas,  34.9 jetons/s cumules
+   8 texte(s) : 181 ms par pas,  38.2 jetons/s cumules
+  16 texte(s) : 266 ms par pas,  53.7 jetons/s cumules
+
+== stories260K : 5 couches, 64 dimensions, contexte de 64 jetons, 4 tetes de memoire pour 8 de question
+Glouton, 6 amorces de 60 jetons : 328 jetons sur 328 identiques a la reference (100 %) ; identiques; identiques; identiques; identiques; identiques; identiques
+Perplexite de 4 textes : 0.909 nats par jeton sur la cle, 0.908 en flottant : ecart de +0.000
+Logits sur une trajectoire reelle : ecart relatif maximal de 0.33 % a la reference
+Debit, un texte : 34.1 jetons/s (25 ms par pas cote moteur, charge en 0.1 s)
+Telechargement de stories42M.bin (167.0 Mo)...
+
+== stories42M : 8 couches, 512 dimensions, contexte de 64 jetons
+Glouton, 6 amorces de 60 jetons : 299 jetons sur 340 identiques a la reference (87 %) ; identiques; identiques; identiques; identiques; identiques; divergence au jeton 15
+Perplexite de 4 textes : 0.888 nats par jeton sur la cle, 0.890 en flottant : ecart de -0.002
+Logits sur une trajectoire reelle : ecart relatif maximal de 1.27 % a la reference
+Debit, un texte : 13.0 jetons/s (65 ms par pas cote moteur, charge en 1.1 s)
+exit=0

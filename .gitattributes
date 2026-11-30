@@ -2,3 +2,6 @@
 *.mvcmd binary
 *.onnx binary
 *.pth binary
+*.jpg binary
+*.png binary
+*.cmd text eol=crlf

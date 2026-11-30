@@ -104,6 +104,17 @@ réponse   : [i32 statut][u32 taille][corps]   le statut est un code libusb (0 :
   au plus. En lecture, une réponse plus courte que la demande marque la fin du transfert
   (paquet court). Le compte d'octets de la réponse fait foi : un compte nul sur une écriture
   fait croire au moteur que la clé n'accepte plus rien (piège rencontré et corrigé).
+- **Écritures acquittées d'avance.** Chaque aller-retour jusqu'au relais coûte environ une
+  milliseconde (le trajet Windows ↔ conteneur de Docker Desktop), et une inférence en fait une
+  vingtaine, écritures et lectures en alternance stricte. Une lecture ne peut pas être
+  anticipée, elle dépend de la précédente ; une écriture le peut : le relais sert chaque
+  connexion dans l'ordre, donc la passerelle déclare faite une petite écriture (64 Ko au plus)
+  dès qu'elle est partie, et lit sa réponse juste avant celle de l'appel suivant. L'ordre sur
+  le bus USB ne change pas ; une écriture qui échoue est rapportée à l'appel suivant. Les
+  grosses écritures (le firmware, 256 Ko à la fois) restent synchrones. `NCSD_EARLY=0` dans le
+  conteneur rend toutes les écritures synchrones, comme avant (`Engine(env={"NCSD_EARLY": "0"})`).
+  Mesuré le 30 novembre 2026, sous charge : 2,5 ms de moins par inférence sur un réseau vide, 4 ms sur
+  un pas de décodage.
 - La passerelle n'implémente que les fonctions synchrones de libusb, tout ce dont le greffon
   se sert ; les autres rendent « non pris en charge ». Elle est chargée par `LD_PRELOAD`,
   trouve le relais par `NCSD_HOST` et `NCSD_PORT`, et journalise chaque transfert avec
@@ -117,6 +128,11 @@ dans le conteneur) par un canal TCP que Docker publie sur `127.0.0.1` uniquement
 sorties standard de `docker run` ne sont pas utilisées : elles perdent des données par
 intermittence sur certaines machines. Le serveur écoute *avant* d'initialiser le moteur, pour
 qu'un client déjà arrivé attende au lieu d'échouer.
+
+**Un moteur, un client.** Le conteneur sert un client, et s'arrête quand il part — même tué
+net : le conteneur (`--rm`) disparaît et rend la clé, au lieu de rester là à attendre un
+client qui ne reviendra pas. Avant de lancer un moteur, le client retire celui qui porterait
+le même nom (un processus mort sans avoir rendu la clé).
 
 Le format des messages est dans `ncs1/rpc.py`, commun aux deux côtés :
 
@@ -132,20 +148,49 @@ tenseurs : [u32 nombre] puis, pour chacun,
 | `hello` | — | — | version du moteur, périphériques |
 | `devices` | — | — | périphériques et leurs caractéristiques |
 | `load` | `device`, `precision`, `config`, `requests`, `key` | `xml`, `bin` du réseau | entrées et sorties du réseau, durée du chargement |
-| `infer` | `key`, `request`, `wait` | les entrées du réseau | sorties, durée |
+| `infer` | `key`, `request`, `wait`, `rows`, `keep` | les entrées du réseau | sorties, durée |
 | `wait` | `key`, `request` | — | sorties, durée |
 | `bench` | `key`, `runs`, `warmup`, `pipeline` | entrées, ou rien (aléatoires) | latences, débit |
+| `ping` | — | ce qu'on veut | le nombre d'octets reçus : la mesure du trajet |
 | `unload` | `key` | — | — |
 | `shutdown` | — | — | — |
 
 - Les entrées arrivent du client telles quelles (FP32 en général) ; le serveur les convertit dans la précision des
   blocs du réseau (FP16 sur la clé) et rend les sorties dans leur précision réelle.
+- **Le serveur garde chaque entrée d'un réseau d'une inférence à la suivante** (son tampon).
+  Une entrée peut être donnée en entier ; par une seule de ses lignes, `rows` :
+  `{entrée : position}` (le long de l'axe 1, de la forme `[lot, 1, dernière dimension]`) ; ou
+  pas du tout, si elle est dans `keep` : elle reste telle quelle. C'est la mémoire d'un modèle
+  de langage (`ncs1.llm`) : le pas n'envoie que les clés et valeurs du jeton précédent, 7 Ko
+  au lieu de 442 Ko par pas.
 - Une erreur côté serveur part au client sous forme de texte, avec la trace dans le journal.
 - `NCSD_TRACE=1` (posé par `-v`) journalise, à chaque inférence, le contenu des entrées et
   des sorties : c'est ce qui a permis de trouver l'erreur de demi-flottants (voir
   [`moteur-2020.3.md`](moteur-2020.3.md)).
+- `NCSD_TIMING=1` journalise, à chaque inférence, d'où vient son temps : l'arrivée de la
+  requête, la préparation des entrées, le lancement, le moteur, les sorties
+  (`bench/transport.py`).
 
-## 6. Sources
+## 6. Où va le temps d'une inférence
+
+Mesuré le 30 novembre 2026 (`bench/transport.py`, `bench/anatomy.py`), sur la clé et ce PC.
+
+| | |
+|---|---|
+| Un aller-retour Windows → conteneur, à vide (`ping`) | 0,75 ms machine au repos ; de 1,1 à 2,5 ms quand trente threads occupent le processeur |
+| Le même, avec une charge | +2,7 ms pour 442 Ko, +44 ms pour 7 Mo au repos (≈ 160 Mo/s) ; +90 ms pour 7 Mo sous charge (≈ 80 Mo/s) |
+| Les octets du conteneur à la clé (par le relais et l'USB) | ≈ 150 Mo/s : 3 ms pour les 442 Ko d'un pas |
+| Un réseau d'une seule couche, côté moteur | 8,0 ms au minimum, 9,3 en médiane, 12,7 au plus (machine au repos) ; de 12 à 25 ms sous charge : le prix fixe |
+| Une inférence | une vingtaine d'allers-retours relais ↔ passerelle (10 lectures, 10 ou 11 écritures), en ping-pong strict |
+
+Le prix fixe, c'est le protocole XLink : chaque aller-retour passe par le trajet Docker Desktop
+(0,75 ms l'aller-retour au repos), et les lectures ne peuvent pas être anticipées. Ce n'est ni du calcul,
+ni de l'USB. `bench/anatomy.py` donne le prix de chaque sorte de couche par ailleurs :
+0,02 ms au plus pour une opération élémentaire sur `[1, 288]`, rien pour un remodelage,
+0,08 ms pour un produit 288×288 — et 0,51 ms pour le même produit *par lots* (six têtes d'un
+coup) : six fois plus, ce qui a fait réécrire la rotation de position du pas de décodage.
+
+## 7. Sources
 
 - Image Docker `openvino/ubuntu18_runtime:2020.3.2` : moteur, greffon Myriad, firmwares
   (`usb-ma2450.mvcmd` pour la clé, `usb-ma2x8x.mvcmd` pour la Neural Compute Stick 2).
