@@ -44,7 +44,7 @@ python -m ncs1 web                 la page, sur http://127.0.0.1:8473
 
 `setup.cmd` saute chaque étape dont le résultat existe déjà : il peut être relancé. Sans installer (depuis la racine du dépôt) : `py -3.12 -m pip install -e ".[convert,demo]"`, puis `py -3.12 -m ncs1 build` une fois, et les commandes précédentes avec `py -3.12 -m ncs1 …`.
 
-**Sans la clé ni Docker**, tout marche pareil sur le simulateur : `set NCS1_MOCK=1` (ou `--device MOCK` à une commande).
+**Sans la clé ni Docker**, tout marche pareil sur le simulateur : `set NCS1_MOCK=1` (ou `--device MOCK` à une commande). C'est aussi le seul mode qui tourne sous un autre système que Windows : le paquet s'importe partout, les modules de la clé ne se chargent que lorsqu'on la pilote.
 
 ## Ce qui a été vérifié sur la clé
 

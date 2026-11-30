@@ -44,7 +44,7 @@ python -m ncs1 web                 the page, on http://127.0.0.1:8473
 
 `setup.cmd` skips every step whose result already exists: it can be run again. Without installing (from the repository root): `py -3.12 -m pip install -e ".[convert,demo]"`, then `py -3.12 -m ncs1 build` once, and the commands above as `py -3.12 -m ncs1 …`. The messages of the commands are in French.
 
-**Without the stick or Docker**, everything works the same on the simulator: `set NCS1_MOCK=1` (or `--device MOCK` on any command).
+**Without the stick or Docker**, everything works the same on the simulator: `set NCS1_MOCK=1` (or `--device MOCK` on any command). It is also the only mode that runs under another system than Windows: the package imports everywhere, and the stick's modules load only when the stick is driven.
 
 ## What has been verified on the stick
 

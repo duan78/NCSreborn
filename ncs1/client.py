@@ -19,8 +19,7 @@ import time
 
 import numpy as np
 
-from . import rpc, xlink
-from .relay import Relay
+from . import rpc
 
 log = logging.getLogger("ncs1.client")
 
@@ -177,15 +176,21 @@ class Engine:
         self._counter = 0
 
     def start(self):
-        if self._recover and self.device.upper().startswith("MYRIAD"):
-            # Le moteur ne prend qu'une cle en etat bootloader ; une cle laissee en etat firmware
-            # par une seance precedente doit donc etre ramenee.
-            xlink.ensure_bootloader()
-        self.relay = Relay(port=self._relay_port).start()
+        command = ["docker", "run", "--rm", "--name", self._name, "-p", "127.0.0.1::%d" % ENGINE_PORT]
+        if self.device.upper().startswith("MYRIAD"):
+            # La cle n'existe que sous Windows, ou WinUSB la pilote : le relais et son redemarrage ne se chargent
+            # qu'ici, et seulement pour elle. Sans la cle (le processeur du moteur, sous Linux aussi), rien de tout
+            # cela n'est importe.
+            from . import xlink
+            from .relay import Relay
+            if self._recover:
+                # Le moteur ne prend qu'une cle en etat bootloader ; une cle laissee en etat firmware
+                # par une seance precedente doit donc etre ramenee.
+                xlink.ensure_bootloader()
+            self.relay = Relay(port=self._relay_port).start()
+            command += ["-e", "NCSD_PORT=%d" % self.relay.port]
         # Un moteur oublie du meme nom (un processus mort sans avoir rendu la cle) : on le retire d'abord.
         subprocess.run(["docker", "rm", "-f", self._name], capture_output=True)
-        command = ["docker", "run", "--rm", "--name", self._name, "-p", "127.0.0.1::%d" % ENGINE_PORT,
-                   "-e", "NCSD_PORT=%d" % self.relay.port]
         if self._verbose:
             command += ["-e", "NCSD_DEBUG=1", "-e", "NCSD_TRACE=1"]
         command += [part for item in sorted(self._env.items()) for part in ("-e", "%s=%s" % item)]

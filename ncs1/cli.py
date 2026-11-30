@@ -32,7 +32,6 @@ import tempfile
 
 import numpy as np
 
-from . import device
 from .client import ENGINE_IMAGE, Engine, EngineClosed
 
 PACKAGE = os.path.dirname(os.path.abspath(__file__))
@@ -76,7 +75,11 @@ def _target(args, target):
 
 def command_status(args):
     _prepare(args)
-    found = device.list()
+    from . import device  # Windows seulement : charge a la demande, pour que la ligne de commande s'importe partout
+    try:
+        found = device.list()
+    except OSError as error:
+        raise SystemExit(str(error))
     if not found:
         print("Aucune cle branchee.")
         return 1
@@ -96,7 +99,12 @@ def command_status(args):
 
 def command_reset(args):
     _prepare(args)
-    if not device.reset_to_bootloader():
+    from . import device
+    try:
+        revenue = device.reset_to_bootloader()
+    except OSError as error:
+        raise SystemExit(str(error))
+    if not revenue:
         print("La cle n'est pas revenue en etat bootloader : debrancher et rebrancher.")
         return 1
     print("Cle en etat bootloader. Si le moteur echoue ensuite a la demarrer, debrancher et rebrancher la cle.")
@@ -125,6 +133,7 @@ def command_build(args):
     if subprocess.call(["docker", "build", "-f", os.path.join(PACKAGE, "docker", "Dockerfile"), "-t", ENGINE_IMAGE,
                         PACKAGE]) != 0:
         raise SystemExit("La construction a echoue : Docker Desktop est-il lance, l'hote est-il joignable ?")
+    from . import device
     try:
         print("Image construite. Firmware de la cle en place : %s." % device.ensure_firmware())
     except (OSError, subprocess.CalledProcessError) as error:

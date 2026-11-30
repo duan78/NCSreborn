@@ -25,15 +25,34 @@ qui est encore disponible, et sans privilege administrateur :
 
 En ligne de commande :  python -m ncs1 --help      python -m ncs1 llm "Once upon a time"
                          python -m ncs1 serve      python -m ncs1 web
+
+Sous Windows seulement : la cle elle-meme (ncs1.device, ncs1.xlink, le relais). Ailleurs, et sans la cle,
+le paquet s'importe quand meme : Engine(device="MOCK") y simule la cle.
 """
 
-from . import device, xlink  # noqa: F401  (imports explicites : interface publique)
+import sys
+
+if sys.platform == "win32":  # la cle se pilote par WinUSB : ses modules ne se chargent qu'ou elle existe
+    from . import device, xlink  # noqa: F401  (imports explicites : interface publique)
 from .client import Engine, EngineClosed, EngineError, Model  # noqa: F401
 
 __version__ = "0.3.0"
 
 __all__ = ["Engine", "EngineClosed", "EngineError", "Model", "device", "xlink", "convert", "inspect",
            "__version__"]
+
+if sys.platform != "win32":
+    def __getattr__(name):
+        """Sous un autre système que Windows, ncs1.device s'importe quand meme (ensure_firmware y sert, et ses
+        fonctions de la cle refusent nettement), ncs1.xlink non : le dire, plutot qu'echouer plus loin."""
+        if name in ("device", "xlink"):
+            import importlib
+            try:
+                return importlib.import_module("." + name, __name__)
+            except (ImportError, OSError, ValueError) as error:
+                raise ImportError("ncs1.%s n'existe que sous Windows (la cle s'y pilote par WinUSB) ; ailleurs, "
+                                  "Engine(device=\"MOCK\") simule la cle (%s)" % (name, error)) from None
+        raise AttributeError("le module 'ncs1' n'a pas d'attribut %r" % name)
 
 
 def convert(model, directory=None, input_shapes=None, device_onnx="device.onnx"):

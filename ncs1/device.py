@@ -2,19 +2,22 @@
 
 Tout passe par WinUSB, sans pilote ni privilege : la cle s'annonce elle-meme comme peripherique
 WinUSB dans ses deux etats (bootloader 03e7:2150, firmware 03e7:f63b).
+
+Les modules de la cle (winusb, xlink) ne sont charges qu'au moment de s'en servir : ce module
+s'importe partout, et `ensure_firmware` y marche (c'est ce que fait `ncs1 build`, sous Linux aussi).
 """
 
 import hashlib
 import logging
 import os
 import subprocess
+import sys
 import time
 
-from . import winusb, xlink
+from .usbproto import MOVIDIUS_VID, PID_BOOTLOADER, PID_FIRMWARE
 
 log = logging.getLogger("ncs1.device")
 
-MOVIDIUS_VID = xlink.MOVIDIUS_VID
 FIRMWARE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "firmware", "usb-ma2450.mvcmd")
 FIRMWARE_IN_IMAGE = "/opt/intel/openvino_2020.3.355/deployment_tools/inference_engine/lib/intel64/usb-ma2450.mvcmd"
 FIRMWARE_SHA256 = "0b068c61eaf25959b2e5b66f4ba8c4de4bf4215cdf02fce30ffdb6b9a7fe13d5"  # de l'image 2020.3.2
@@ -24,20 +27,31 @@ SPEED_NAMES = {"basse vitesse (1,5 Mbit/s)": "basse vitesse", "pleine vitesse (1
                "haute vitesse (480 Mbit/s)": "haute vitesse", "SuperSpeed (5 Gbit/s ou plus)": "SuperSpeed"}
 
 
+def _windows(quoi):
+    """Les fonctions de la cle n'existent que sous Windows (WinUSB) : le dire nettement ailleurs."""
+    if sys.platform != "win32":
+        raise OSError("%s : la cle ne se pilote que sous Windows, par WinUSB ; ailleurs, Engine(device=\"MOCK\") la "
+                      "simule" % quoi)
+
+
 def list():
     """Les cles branchees, avec leur etat : liste de dict (instance, pid, etat)."""
+    _windows("l'etat de la cle")
+    from . import xlink
     return [dict(instance=instance, pid=pid, state=state) for instance, pid, state in xlink.sticks(MOVIDIUS_VID)]
 
 
 def describe(instance):
     """Caracteristiques d'une cle : identite, USB, endpoints, alimentation."""
+    _windows("les caracteristiques de la cle")
+    from . import winusb
     device = winusb.UsbDevice(instance)
     try:
         raw_device, raw_config = device.descriptors()
         speed = SPEED_NAMES.get(device.speed, device.speed)
         return {
             "instance": instance, "pid": device.pid,
-            "state": "bootloader" if device.pid == xlink.PID_BOOTLOADER else "firmware" if device.pid == xlink.PID_FIRMWARE else "inconnu",
+            "state": "bootloader" if device.pid == PID_BOOTLOADER else "firmware" if device.pid == PID_FIRMWARE else "inconnu",
             "vendor": device.string(raw_device[14]), "product": device.string(raw_device[15]),
             "serial": device.string(raw_device[16]),
             # Le descripteur de la cle annonce une version nulle : on ne corrige pas ce qu'elle dit.
@@ -87,7 +101,9 @@ def boot(instance=None, firmware=FIRMWARE, timeout=20.0):
     est livre dans le dossier firmware/ du paquet ; s'il manque, python -m ncs1 build
     l'extrait de l'image du moteur.
     """
-    instance = instance or next((item["instance"] for item in list() if item["pid"] == xlink.PID_BOOTLOADER), None)
+    _windows("le demarrage direct de la cle")
+    from . import winusb
+    instance = instance or next((item["instance"] for item in list() if item["pid"] == PID_BOOTLOADER), None)
     if instance is None:
         raise OSError("aucune cle en etat bootloader")
     if not os.path.isfile(firmware):
@@ -108,7 +124,7 @@ def boot(instance=None, firmware=FIRMWARE, timeout=20.0):
     log.info("firmware envoye : %d octets en %.3f s", sent, elapsed)
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        running = [item["instance"] for item in list() if item["pid"] == xlink.PID_FIRMWARE]
+        running = [item["instance"] for item in list() if item["pid"] == PID_FIRMWARE]
         if running:
             log.info("firmware demarre %.2f s apres l'envoi", time.perf_counter() - started)
             return running[0]
@@ -118,7 +134,9 @@ def boot(instance=None, firmware=FIRMWARE, timeout=20.0):
 
 def ping(instance=None):
     """Echange minimal avec le firmware d'une cle en etat firmware (sonde XLink)."""
-    instance = instance or next((item["instance"] for item in list() if item["pid"] == xlink.PID_FIRMWARE), None)
+    _windows("la sonde du firmware")
+    from . import xlink
+    instance = instance or next((item["instance"] for item in list() if item["pid"] == PID_FIRMWARE), None)
     if instance is None:
         raise OSError("aucune cle en etat firmware")
     return xlink.ping(instance)
@@ -131,4 +149,6 @@ def reset_to_bootloader():
     qu'a rendre la cle a la main.
 
     """
+    _windows("le redemarrage de la cle")
+    from . import xlink
     return xlink.ensure_bootloader()

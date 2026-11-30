@@ -105,7 +105,7 @@ Autour de cette boucle :
 ## Vérifier une modification
 
 ```
-ncs1 selftest --device MOCK       la conversion entière, sans la clé ni Docker (la clé simulée)
+ncs1 selftest --device MOCK       la conversion entière, sans la clé ni Docker (la clé simulée) — sous Linux comme sous Windows
 ncs1 selftest --device CPU        rapide, sans la clé (Docker) : le processeur du moteur
 ncs1 selftest --device MYRIAD     la vérité : sur la clé elle-même
 ```

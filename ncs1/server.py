@@ -67,9 +67,10 @@ class Session:
     def stick(self):
         """« ok » : une cle est branchee (le moteur la met en route lui-meme) ; « away » ; « » : rien a regarder
         (cle simulee, ou processeur du moteur). Aucun peripherique n'est ouvert."""
-        from . import device, mock
+        from . import mock
         if mock.enabled(self.options["device"]) or self.options["device"].upper() != "MYRIAD":
             return ""
+        from . import device  # Windows seulement : la cle n'y est regardee qu'ici
         return "ok" if device.list() else "away"
 
     def get(self, wait=START_TIMEOUT_S):
